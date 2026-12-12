@@ -16,6 +16,7 @@ const { listTemplatesWithFields, renderTemplate, sanitizeEmailHtml } = require('
 const { requireAuth, requireRole } = require('./middleware');
 const { createCommunicationStore } = require('./communications-store');
 const { createCommunications } = require('./communications');
+const { createMobileApi, ensureSchema: ensureMobileApiSchema } = require('./mobile-api');
 const { getDashboardReview } = require('./dashboard-review');
 const { getDashboardClasses } = require('./dashboard-classes');
 const { getFamilyNextClasses } = require('./dashboard-family');
@@ -10919,7 +10920,25 @@ const communications = createCommunications({ store: communicationStore, getGrou
   sendEmail: sendClassMessageEmail, mailConfigured: () => Boolean(process.env.SMTP_HOST && process.env.EMAIL_FROM) });
 app.use('/messages', communications.router);
 
+// JSON API used by the CCD Catechist iOS app (ios/). Token-authenticated, so it does not
+// depend on the cookie session the web pages use.
+app.use('/api/mobile/v1', createMobileApi({
+  db,
+  bcrypt,
+  helpers: {
+    getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
+    getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
+    getUpcomingSessionDates, formatSessionDateValue, isClassCatechist, calculateAge,
+    isPendingAcceptance, sendClassMessageEmail,
+    getClassLabel: (ccdClass) => {
+      const base = CCD_GRADE_MEANINGS[ccdClass.grade_level] || ADULT_PROGRAM_LABELS[ccdClass.grade_level] || ccdClass.grade_level;
+      return ccdClass.sectionLabel ? `${base} ${ccdClass.sectionLabel}` : base;
+    },
+  },
+}));
+
 db.init()
+  .then(() => ensureMobileApiSchema(db))
   .then(() => {
     app.listen(PORT, process.env.HOST || undefined, () => {
       console.log(`St Matthew CCD app running at http://localhost:${PORT}`);

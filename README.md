@@ -20,6 +20,13 @@ Web app for **Saint Matthew Catholic Church Faith Formation**.
   - $50 late fee after Aug 15, 2025
   - Registration blocked after Sept 8, 2025
 
+## iOS app for catechists
+
+`ios/` contains **CCD Catechist**, a SwiftUI iPhone/iPad app for catechists. They can take
+attendance, view class rosters and family contacts, check the class schedule and email
+families. It uses the token-authenticated JSON API in `mobile-api.js`
+(`/api/mobile/v1`). See [ios/README.md](ios/README.md) for build and API details.
+
 ## Payment history
 
 Manual check, cash, and credit-card records append payment entries; they do not
