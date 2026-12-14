@@ -1,8 +1,10 @@
+import AuthenticationServices
 import SwiftUI
 
 @MainActor
 struct LoginView: View {
     @Environment(AppSession.self) private var session
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var email = ""
     @State private var password = ""
     @State private var isSigningIn = false
@@ -81,7 +83,26 @@ struct LoginView: View {
                     }
                     .disabled(isSigningIn || email.isEmpty || password.isEmpty)
                 } footer: {
-                    Text("Use the same email and password as the website. Accounts that sign in only with Google or GitHub are not supported yet.")
+                    Text("Use the same email and password as the website.")
+                }
+
+                Section {
+                    Button(action: signInWithGoogle) {
+                        HStack(spacing: 10) {
+                            Spacer()
+                            Text("G")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(Color(red: 0.26, green: 0.52, blue: 0.96), in: Circle())
+                                .accessibilityHidden(true)
+                            Text("Sign in with Google").bold()
+                            Spacer()
+                        }
+                    }
+                    .disabled(isSigningIn)
+                } footer: {
+                    Text("For catechists who sign in to the website with Google. Your Google email must match the email the parish office has on file for you.")
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -96,6 +117,22 @@ struct LoginView: View {
             defer { isSigningIn = false }
             do {
                 try await session.signIn(email: email, password: password)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func signInWithGoogle() {
+        guard !isSigningIn else { return }
+        isSigningIn = true
+        errorMessage = nil
+        Task {
+            defer { isSigningIn = false }
+            do {
+                try await session.signInWithGoogle(using: webAuthenticationSession)
+            } catch is CancellationError {
+                // The user closed the Google sheet; nothing to report.
             } catch {
                 errorMessage = error.localizedDescription
             }

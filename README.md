@@ -24,7 +24,7 @@ Web app for **Saint Matthew Catholic Church Faith Formation**.
 
 `ios/` contains **CCD Catechist**, a SwiftUI iPhone/iPad app for catechists. They can take
 attendance, view class rosters and family contacts, check the class schedule and email
-families. It uses the token-authenticated JSON API in `mobile-api.js`
+families. Catechists sign in with a password or with Google. It uses the token-authenticated JSON API in `mobile-api.js`
 (`/api/mobile/v1`). See [ios/README.md](ios/README.md) for build and API details.
 
 ## Payment history

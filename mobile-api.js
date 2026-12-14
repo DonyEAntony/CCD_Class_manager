@@ -15,6 +15,16 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const ATTENDANCE_STATUSES = new Set(['present', 'absent', 'unmarked']);
 const MAX_LOGIN_FAILURES = 8;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+// Sign in with Google: the app opens /auth/google/start in a private browser sheet, the
+// server's normal Google login runs, and the callback hands the app a one-time code via
+// this custom URL scheme. The code only works together with the PKCE verifier the app
+// kept to itself, so another app that grabs the link cannot use it.
+const APP_CALLBACK_URL = 'ccdcatechist://auth';
+const GOOGLE_PENDING_TTL_MS = 10 * 60 * 1000;
+const AUTH_CODE_TTL_MINUTES = 2;
+const PKCE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
+const APP_STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const NOT_STAFF_MESSAGE = 'This app is for catechists and parish staff. Parents can use the website.';
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const createToken = () => crypto.randomBytes(32).toString('base64url');
@@ -31,7 +41,26 @@ const ensureSchema = async (db) => {
     INDEX idx_mobile_tokens_user (user_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   )`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS mobile_auth_codes (
+    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    code_hash CHAR(64) NOT NULL UNIQUE,
+    code_challenge VARCHAR(128) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`).run();
 };
+
+// PKCE S256: the challenge is base64url(sha256(verifier)).
+const pkceChallenge = (verifier) => crypto.createHash('sha256').update(verifier).digest('base64url');
+
+const timingSafeEqualStrings = (a, b) => {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+};
+
+const appCallbackUrl = (params) => `${APP_CALLBACK_URL}?${new URLSearchParams(params).toString()}`;
 
 // Validates a batch of attendance marks from the app. Returns the cleaned list, or null
 // when anything in it is malformed (the whole batch is then rejected, never half-applied).
@@ -69,7 +98,7 @@ const publicUser = (user) => ({
   role: user.role,
 });
 
-const createMobileApi = ({ db, bcrypt, helpers }) => {
+const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, googleStartPath = '/auth/google' }) => {
   const {
     getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
     getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
@@ -77,6 +106,40 @@ const createMobileApi = ({ db, bcrypt, helpers }) => {
     calculateAge, isPendingAcceptance, sendClassMessageEmail,
   } = helpers;
   const limiter = createLoginLimiter();
+
+  const issueToken = async (user, rawDeviceName) => {
+    const token = createToken();
+    const deviceName = typeof rawDeviceName === 'string' ? rawDeviceName.slice(0, 120) : null;
+    await db.prepare(`INSERT INTO mobile_api_tokens (user_id, token_hash, device_name, expires_at)
+      VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ${TOKEN_TTL_DAYS} DAY))`).run(user.id, hashToken(token), deviceName);
+    await db.prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?').run(user.id);
+    return { token, user: publicUser(user) };
+  };
+
+  // Called from the website's /auth/google/callback (app.js). Returns the pending app
+  // sign-in for this browser session, if any, removing it so it cannot be replayed.
+  const takePendingGoogle = (req) => {
+    const pending = req.session?.mobileGoogle;
+    if (!pending) return null;
+    delete req.session.mobileGoogle;
+    return Date.now() - pending.startedAt < GOOGLE_PENDING_TTL_MS ? pending : null;
+  };
+
+  // Step 2: Google has identified the user; send the app a one-time code (or an error).
+  const finishGoogle = async (res, pending, user, failureMessage) => {
+    if (!user) return res.redirect(appCallbackUrl({ state: pending.state, error: failureMessage || 'Google sign-in failed.' }));
+    if (db.isDeletedAccount(user) || !Number(user.is_active)) {
+      return res.redirect(appCallbackUrl({ state: pending.state, error: 'This account is no longer active.' }));
+    }
+    if (!TEACHING_ROLES.has(user.role)) {
+      return res.redirect(appCallbackUrl({ state: pending.state, error: NOT_STAFF_MESSAGE }));
+    }
+    const code = createToken();
+    await db.prepare(`INSERT INTO mobile_auth_codes (user_id, code_hash, code_challenge, expires_at)
+      VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ${AUTH_CODE_TTL_MINUTES} MINUTE))`).run(user.id, hashToken(code), pending.challenge);
+    await db.prepare('DELETE FROM mobile_auth_codes WHERE expires_at < NOW()').run();
+    return res.redirect(appCallbackUrl({ state: pending.state, code }));
+  };
   const router = express.Router();
   router.use(express.json({ limit: '200kb' }));
   router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
@@ -174,18 +237,49 @@ const createMobileApi = ({ db, bcrypt, helpers }) => {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     if (!TEACHING_ROLES.has(user.role)) {
-      return res.status(403).json({ error: 'This app is for catechists and parish staff. Parents can use the website.' });
+      return res.status(403).json({ error: NOT_STAFF_MESSAGE });
     }
     if (Number(user.must_change_password) === 1) {
       return res.status(403).json({ error: 'Please sign in on the website once to set a new password, then try again.' });
     }
     limiter.reset(keys);
-    const token = createToken();
-    const deviceName = typeof req.body?.deviceName === 'string' ? req.body.deviceName.slice(0, 120) : null;
-    await db.prepare(`INSERT INTO mobile_api_tokens (user_id, token_hash, device_name, expires_at)
-      VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ${TOKEN_TTL_DAYS} DAY))`).run(user.id, hashToken(token), deviceName);
-    await db.prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?').run(user.id);
-    return res.json({ token, user: publicUser(user) });
+    return res.json(await issueToken(user, req.body?.deviceName));
+  }));
+
+  // Step 1 of Sign in with Google. Remembers the app's PKCE challenge and state in the
+  // (private, per-sheet) browser session, then hands off to the website's Google login.
+  router.get('/auth/google/start', (req, res) => {
+    const challenge = typeof req.query.code_challenge === 'string' ? req.query.code_challenge : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    if (!PKCE_PATTERN.test(challenge) || !APP_STATE_PATTERN.test(state)) {
+      return res.status(400).send('Invalid sign-in request.');
+    }
+    if (!googleConfigured()) {
+      return res.redirect(appCallbackUrl({ state, error: 'Sign in with Google is not set up on this server.' }));
+    }
+    req.session.mobileGoogle = { challenge, state, startedAt: Date.now() };
+    return req.session.save((error) => (error ? res.status(500).send('Could not start sign-in.') : res.redirect(googleStartPath)));
+  });
+
+  // Step 3: the app trades the one-time code plus its PKCE verifier for an API token.
+  router.post('/auth/google/exchange', wrap(async (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const verifier = typeof req.body?.codeVerifier === 'string' ? req.body.codeVerifier : '';
+    if (!code || !PKCE_PATTERN.test(verifier)) return res.status(400).json({ error: 'Invalid sign-in request.' });
+    const row = await db.prepare(
+      'SELECT id, user_id, code_challenge FROM mobile_auth_codes WHERE code_hash = ? AND expires_at > NOW()'
+    ).get(hashToken(code));
+    // Single use: the code is deleted whether or not the verifier matches.
+    if (row) await db.prepare('DELETE FROM mobile_auth_codes WHERE id = ?').run(row.id);
+    if (!row || !timingSafeEqualStrings(pkceChallenge(verifier), row.code_challenge)) {
+      return res.status(401).json({ error: 'This sign-in link has expired. Please try again.' });
+    }
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+    if (!user || db.isDeletedAccount(user) || !Number(user.is_active)) {
+      return res.status(401).json({ error: 'This account is no longer active.' });
+    }
+    if (!TEACHING_ROLES.has(user.role)) return res.status(403).json({ error: NOT_STAFF_MESSAGE });
+    return res.json(await issueToken(user, req.body?.deviceName));
   }));
 
   router.post('/auth/logout', requireToken, wrap(async (req, res) => {
@@ -339,7 +433,7 @@ const createMobileApi = ({ db, bcrypt, helpers }) => {
     return res.status(500).json({ error: 'Something went wrong on the server.' });
   });
 
-  return router;
+  return { router, takePendingGoogle, finishGoogle };
 };
 
-module.exports = { createMobileApi, ensureSchema, parseAttendanceBatch, createLoginLimiter, hashToken };
+module.exports = { createMobileApi, ensureSchema, parseAttendanceBatch, createLoginLimiter, hashToken, pkceChallenge };

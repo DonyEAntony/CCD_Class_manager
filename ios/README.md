@@ -17,6 +17,11 @@ what a catechist needs during class:
 - **Message families**: email the families of selected students. It sends one Bcc'd
   email, with a copy to you, the same as the website's compose dialog.
 
+Catechists can sign in with their website email and password, or with **Sign in with
+Google** when the server has Google login configured (`GOOGLE_CLIENT_ID` and
+`GOOGLE_CLIENT_SECRET`). Google sign-in reuses the website's existing Google OAuth
+client and callback, so you don't need any extra Google Cloud setup.
+
 Signing in requires an account with the **catechist**, **family_faith_leader** or
 **admin** role. Parent accounts are refused. Catechists see only their assigned classes;
 admins see every class.
@@ -49,11 +54,13 @@ need to add them to the project.
 ## Server API
 
 All endpoints are under `/api/mobile/v1`. Requests and responses use JSON. Every endpoint
-except login needs `Authorization: Bearer <token>`.
+except the sign-in endpoints needs `Authorization: Bearer <token>`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/auth/login` | `{email, password, deviceName}` → `{token, user}` |
+| GET | `/auth/google/start?code_challenge=…&state=…` | Opened in the app's browser sheet; runs the website's Google login |
+| POST | `/auth/google/exchange` | `{code, codeVerifier, deviceName}` → `{token, user}` |
 | POST | `/auth/logout` | Revokes the current token |
 | GET | `/me` | The signed-in user |
 | GET | `/classes` | Classes you teach, with student count and next session |
@@ -70,8 +77,17 @@ Security notes:
   request.
 - After repeated failed sign-ins, the server blocks further attempts for 15 minutes,
   per email address and per IP address.
+- **How Sign in with Google works:**
+  1. The app opens `/auth/google/start` in a private (ephemeral) browser sheet, sending
+     a PKCE challenge and a random state value.
+  2. The server runs its normal Google login. The callback does not create a web session.
+     It redirects to `ccdcatechist://auth` with a single-use code that expires after
+     2 minutes, or with an error message.
+  3. The app checks the state value, then exchanges the code together with its PKCE
+     verifier for a token. A code is deleted after one attempt.
+- Google accounts are matched to parish accounts by email, as on the website. A Google
+  account that isn't a catechist or staff account is refused.
 - Accounts flagged to change their password must sign in on the website first.
-  Accounts that sign in only with Google or GitHub have no password, so they cannot sign in
-  to the app yet.
+- GitHub-only accounts cannot sign in to the app.
 
 Tests: `node --test tests/mobile-api.test.js`

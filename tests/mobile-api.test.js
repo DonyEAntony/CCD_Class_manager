@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { createMobileApi, parseAttendanceBatch, createLoginLimiter, hashToken } = require('../mobile-api');
+const { createMobileApi, parseAttendanceBatch, createLoginLimiter, hashToken, pkceChallenge } = require('../mobile-api');
 
 // Minimal stand-in for db.js: answers only the queries mobile-api.js issues.
 const createFakeDb = () => {
@@ -13,6 +13,7 @@ const createFakeDb = () => {
       { id: 3, email: 'other@example.test', full_name: 'Other', role: 'catechist', is_active: 1, password_hash: bcrypt.hashSync('secret-pass', 4) },
     ],
     tokens: [],
+    codes: [],
     attendance: [],
     regs: [
       { id: 100, student_full_name: 'Ana', grade: '2', primary_contact_email: 'ana-family@example.test', status: 'admitted' },
@@ -22,6 +23,11 @@ const createFakeDb = () => {
   };
   const handlers = [
     [/FROM users WHERE email = \?/, { get: ([email]) => state.users.find((u) => u.email === email) }],
+    [/FROM users WHERE id = \?/, { get: ([id]) => state.users.find((u) => u.id === id) }],
+    [/INSERT INTO mobile_auth_codes/, { run: ([userId, codeHash, challenge]) => { state.codes.push({ id: state.codes.length + 1, user_id: userId, codeHash, code_challenge: challenge }); } }],
+    [/FROM mobile_auth_codes WHERE code_hash/, { get: ([codeHash]) => state.codes.find((c) => c.codeHash === codeHash) }],
+    [/DELETE FROM mobile_auth_codes WHERE id/, { run: ([id]) => { state.codes = state.codes.filter((c) => c.id !== id); } }],
+    [/DELETE FROM mobile_auth_codes WHERE expires_at/, { run: () => {} }],
     [/INSERT INTO mobile_api_tokens/, { run: ([userId, tokenHash]) => { state.tokens.push({ id: state.tokens.length + 1, userId, tokenHash }); } }],
     [/FROM mobile_api_tokens t/, { get: ([tokenHash]) => {
       const token = state.tokens.find((t) => t.tokenHash === tokenHash);
@@ -67,9 +73,13 @@ const startServer = async () => {
   const fake = createFakeDb();
   const sent = [];
   const app = express();
-  app.use('/api', createMobileApi({
+  // Stand-in for express-session: one shared browser session, like the app's sign-in sheet.
+  const browserSession = { save: (cb) => cb() };
+  app.use((req, _res, next) => { req.session = browserSession; next(); });
+  const mobileApi = createMobileApi({
     db: fake.db,
     bcrypt,
+    googleConfigured: () => true,
     helpers: {
       getCcdClasses: async () => classes,
       getClassRoster: (c, regs) => regs.filter((r) => r.grade === c.grade_level),
@@ -86,7 +96,15 @@ const startServer = async () => {
       isPendingAcceptance: () => false,
       sendClassMessageEmail: async (mail) => { sent.push(mail); return { delivered: true, rejected: [] }; },
     },
-  }));
+  });
+  app.use('/api', mobileApi.router);
+  // Mirrors app.js's /auth/google/callback once Google has identified the user.
+  app.get('/auth/google/callback', (req, res, next) => {
+    const pending = mobileApi.takePendingGoogle(req);
+    if (!pending) return res.status(400).send('web login');
+    const user = fake.state.users.find((u) => u.id === Number(req.query.user));
+    return mobileApi.finishGoogle(res, pending, user || null, 'denied').catch(next);
+  });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const call = async (method, path, { token, body } = {}) => {
@@ -97,7 +115,9 @@ const startServer = async () => {
     });
     return { status: response.status, json: await response.json() };
   };
-  return { fake, sent, call, close: () => server.close() };
+  const root = `http://127.0.0.1:${server.address().port}`;
+  const redirectOf = async (path) => (await fetch(root + path, { redirect: 'manual' })).headers.get('location');
+  return { fake, sent, call, redirectOf, browserSession, root, close: () => server.close() };
 };
 
 test('only teaching staff can sign in, and tokens are stored hashed', async (t) => {
@@ -181,4 +201,55 @@ test('login limiter blocks after repeated failures and recovers after the window
   assert.equal(limiter.blocked(['email:b']), false);
   clock += 16 * 60 * 1000;
   assert.equal(limiter.blocked(['email:a']), false);
+});
+
+const verifier = 'v'.repeat(20) + '-verifier_0123456789abcdefghij';
+const appState = 'state_0123456789abcdef';
+
+test('Sign in with Google hands the app a single-use code that only its PKCE verifier can redeem', async (t) => {
+  const s = await startServer();
+  t.after(s.close);
+  const start = `/api/auth/google/start?code_challenge=${pkceChallenge(verifier)}&state=${appState}`;
+  assert.equal(await s.redirectOf(start), '/auth/google');
+  assert.equal(s.browserSession.mobileGoogle.state, appState);
+
+  const back = new URL(await s.redirectOf('/auth/google/callback?user=1'));
+  assert.equal(`${back.protocol}//${back.host}${back.pathname}`, 'ccdcatechist://auth');
+  assert.equal(back.searchParams.get('state'), appState);
+  const code = back.searchParams.get('code');
+  assert.ok(code);
+  assert.equal(s.browserSession.mobileGoogle, undefined, 'pending sign-in is consumed');
+  assert.equal(s.fake.state.codes[0].codeHash, hashToken(code));
+
+  const wrong = await s.call('POST', '/auth/google/exchange', { body: { code, codeVerifier: 'x'.repeat(43) } });
+  assert.equal(wrong.status, 401);
+  const reused = await s.call('POST', '/auth/google/exchange', { body: { code, codeVerifier: verifier } });
+  assert.equal(reused.status, 401, 'a code is gone after one attempt');
+
+  await s.redirectOf(start);
+  const code2 = new URL(await s.redirectOf('/auth/google/callback?user=1')).searchParams.get('code');
+  const ok = await s.call('POST', '/auth/google/exchange', { body: { code: code2, codeVerifier: verifier, deviceName: 'iPhone' } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.user.email, 'teacher@example.test');
+  assert.equal((await s.call('GET', '/me', { token: ok.json.token })).status, 200);
+});
+
+test('Google sign-in sends parents and failures back to the app as errors, and rejects bad requests', async (t) => {
+  const s = await startServer();
+  t.after(s.close);
+  const start = `/api/auth/google/start?code_challenge=${pkceChallenge(verifier)}&state=${appState}`;
+  await s.redirectOf(start);
+  const parent = new URL(await s.redirectOf('/auth/google/callback?user=2'));
+  assert.match(parent.searchParams.get('error'), /catechists and parish staff/);
+  assert.equal(parent.searchParams.get('code'), null);
+
+  await s.redirectOf(start);
+  const denied = new URL(await s.redirectOf('/auth/google/callback?user=999'));
+  assert.equal(denied.searchParams.get('error'), 'denied');
+  assert.equal(denied.searchParams.get('state'), appState);
+
+  for (const query of ['code_challenge=short&state=' + appState, `code_challenge=${pkceChallenge(verifier)}&state=x`]) {
+    assert.equal((await fetch(`${s.root}/api/auth/google/start?${query}`, { redirect: 'manual' })).status, 400);
+  }
+  assert.equal((await s.call('POST', '/auth/google/exchange', { body: { code: 'nope', codeVerifier: 'short' } })).status, 400);
 });

@@ -1,5 +1,8 @@
+import AuthenticationServices
+import CryptoKit
 import Foundation
 import Observation
+import Security
 import UIKit
 
 /// Holds who is signed in and which parish server the app talks to.
@@ -59,11 +62,86 @@ final class AppSession {
         let body = Credentials(email: email, password: password, deviceName: UIDevice.current.name)
         let response: LoginResponse = try await APIClient(baseURL: serverURL, token: nil)
             .send("POST", "auth/login", body: body)
+        complete(response, serverURL: serverURL)
+    }
+
+    /// Sign in with Google through the parish website's own Google login, shown in a
+    /// private browser sheet. The server answers with a one-time code on the
+    /// ccdcatechist:// link, which only this app instance can redeem (PKCE).
+    func signInWithGoogle(using webAuthenticationSession: WebAuthenticationSession) async throws {
+        guard let serverURL else {
+            throw APIError(message: "Enter the parish website address, starting with https://", status: nil)
+        }
+        let verifier = Self.randomURLSafeString(byteCount: 32)
+        let requestState = Self.randomURLSafeString(byteCount: 16)
+        var components = URLComponents(
+            url: serverURL.appendingPathComponent("api/mobile/v1/auth/google/start"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [
+            URLQueryItem(name: "code_challenge", value: Self.pkceChallenge(for: verifier)),
+            URLQueryItem(name: "state", value: requestState),
+        ]
+        guard let startURL = components?.url else {
+            throw APIError(message: "The server address is not valid.", status: nil)
+        }
+
+        let callbackURL: URL
+        do {
+            callbackURL = try await webAuthenticationSession.authenticate(
+                using: startURL,
+                callbackURLScheme: Self.callbackScheme,
+                preferredBrowserSession: .ephemeral
+            )
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            throw CancellationError()
+        }
+
+        let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in items.first(where: { $0.name == name })?.value }
+        guard value("state") == requestState else {
+            throw APIError(message: "The sign-in response did not match this request. Please try again.", status: nil)
+        }
+        if let message = value("error") {
+            throw APIError(message: message, status: nil)
+        }
+        guard let code = value("code") else {
+            throw APIError(message: "Google sign-in did not complete. Please try again.", status: nil)
+        }
+
+        struct Exchange: Encodable { let code: String; let codeVerifier: String; let deviceName: String }
+        let response: LoginResponse = try await APIClient(baseURL: serverURL, token: nil).send(
+            "POST", "auth/google/exchange",
+            body: Exchange(code: code, codeVerifier: verifier, deviceName: UIDevice.current.name)
+        )
+        complete(response, serverURL: serverURL)
+    }
+
+    private static let callbackScheme = "ccdcatechist"
+
+    private func complete(_ response: LoginResponse, serverURL: URL) {
         UserDefaults.standard.set(serverURL.absoluteString, forKey: Self.serverKey)
         KeychainStore.save(response.token)
         token = response.token
         user = response.user
         state = .signedIn
+    }
+
+    private static func randomURLSafeString(byteCount: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+        return base64URL(Data(bytes))
+    }
+
+    private static func pkceChallenge(for verifier: String) -> String {
+        base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
     func signOut() async {

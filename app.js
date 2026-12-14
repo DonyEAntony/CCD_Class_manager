@@ -4924,12 +4924,39 @@ app.post('/reset-password', asyncHandler(async (req, res) => {
   return res.redirect('/login');
 }));
 
+// Built here (before the Google routes, which hand app sign-ins to it) but mounted at
+// /api/mobile/v1 near the end of this file. The helpers are only called per request, so
+// those defined further down are initialized by then.
+const mobileApi = createMobileApi({
+  db,
+  bcrypt,
+  googleConfigured: () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+  helpers: {
+    getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
+    getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
+    getUpcomingSessionDates, formatSessionDateValue, calculateAge,
+    isPendingAcceptance, sendClassMessageEmail,
+    isClassCatechist: (ccdClass, userId) => isClassCatechist(ccdClass, userId), // defined further down
+    getClassLabel: (ccdClass) => {
+      const base = CCD_GRADE_MEANINGS[ccdClass.grade_level] || ADULT_PROGRAM_LABELS[ccdClass.grade_level] || ccdClass.grade_level;
+      return ccdClass.sectionLabel ? `${base} ${ccdClass.sectionLabel}` : base;
+    },
+  },
+});
+
 app.get('/auth/google', (req, res, next) => {
   if (!process.env.GOOGLE_CLIENT_ID) return res.status(503).send('Google auth not configured.');
   return passport.authenticate('google', { scope: ['profile', 'email'] })(req, res, next);
 });
 app.get('/auth/google/callback', (req, res, next) => {
   passport.authenticate('google', (err, user, info) => {
+    // Started from the iOS app (see mobile-api.js): no web session is created; the app
+    // gets a one-time code (or the error) through its ccdcatechist:// link instead.
+    const pendingAppSignIn = mobileApi.takePendingGoogle(req);
+    if (pendingAppSignIn) {
+      const message = err ? 'Google sign-in failed. Please try again.' : info?.message;
+      return mobileApi.finishGoogle(res, pendingAppSignIn, err ? null : user || null, message).catch(next);
+    }
     if (err) return next(err);
     if (!user) {
       req.flash('error', info?.message || 'Google sign-in failed.');
@@ -10922,20 +10949,7 @@ app.use('/messages', communications.router);
 
 // JSON API used by the CCD Catechist iOS app (ios/). Token-authenticated, so it does not
 // depend on the cookie session the web pages use.
-app.use('/api/mobile/v1', createMobileApi({
-  db,
-  bcrypt,
-  helpers: {
-    getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
-    getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
-    getUpcomingSessionDates, formatSessionDateValue, isClassCatechist, calculateAge,
-    isPendingAcceptance, sendClassMessageEmail,
-    getClassLabel: (ccdClass) => {
-      const base = CCD_GRADE_MEANINGS[ccdClass.grade_level] || ADULT_PROGRAM_LABELS[ccdClass.grade_level] || ccdClass.grade_level;
-      return ccdClass.sectionLabel ? `${base} ${ccdClass.sectionLabel}` : base;
-    },
-  },
-}));
+app.use('/api/mobile/v1', mobileApi.router);
 
 db.init()
   .then(() => ensureMobileApiSchema(db))
