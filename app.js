@@ -4937,6 +4937,12 @@ const mobileApi = createMobileApi({
     getUpcomingSessionDates, formatSessionDateValue, calculateAge,
     isPendingAcceptance, sendClassMessageEmail,
     isClassCatechist: (ccdClass, userId) => isClassCatechist(ccdClass, userId), // defined further down
+    findClassForStudentReg,
+    getGradeLabel: (reg) => CCD_GRADE_MEANINGS[resolveCcdGrade(reg)] || resolveCcdGrade(reg) || '',
+    registrationPayments,
+    // Defined further down this file; looked up per request.
+    getCommunicationStore: () => communicationStore,
+    getCommunicationGroups: () => getCommunicationGroups(),
     getClassLabel: (ccdClass) => {
       const base = CCD_GRADE_MEANINGS[ccdClass.grade_level] || ADULT_PROGRAM_LABELS[ccdClass.grade_level] || ccdClass.grade_level;
       return ccdClass.sectionLabel ? `${base} ${ccdClass.sectionLabel}` : base;

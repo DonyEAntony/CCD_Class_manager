@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { createMobileApi, parseAttendanceBatch, createLoginLimiter, hashToken, pkceChallenge } = require('../mobile-api');
 
 // Minimal stand-in for db.js: answers only the queries mobile-api.js issues.
@@ -16,9 +17,10 @@ const createFakeDb = () => {
     codes: [],
     attendance: [],
     regs: [
-      { id: 100, student_full_name: 'Ana', grade: '2', primary_contact_email: 'ana-family@example.test', status: 'admitted' },
-      { id: 101, student_full_name: 'Ben', grade: '2b', primary_contact_email: '', status: 'admitted' },
-      { id: 102, student_full_name: 'Cara', grade: '5', primary_contact_email: 'cara@example.test', status: 'admitted' },
+      { id: 100, user_id: 2, student_full_name: 'Ana', grade: '2', primary_contact_email: 'ana-family@example.test', status: 'admitted', school_year: '2026-2027', registration_fee: 150 },
+      { id: 101, user_id: 5, student_full_name: 'Ben', grade: '2b', primary_contact_email: '', status: 'admitted' },
+      { id: 102, user_id: 4, student_full_name: 'Cara', grade: '5', primary_contact_email: 'cara@example.test', status: 'admitted' },
+      { id: 103, user_id: 2, student_full_name: 'Dan', grade: '5', status: 'in_progress', school_year: '2026-2027', registration_fee: 0 },
     ],
   };
   const handlers = [
@@ -36,7 +38,11 @@ const createFakeDb = () => {
     } }],
     [/DELETE FROM mobile_api_tokens/, { run: ([id]) => { state.tokens = state.tokens.filter((t) => t.id !== id); } }],
     [/UPDATE mobile_api_tokens|UPDATE users SET last_login_at/, { run: () => {} }],
+    [/FROM student_registrations WHERE user_id = \?/, { all: ([userId]) => state.regs.filter((r) => r.user_id === userId) }],
     [/FROM student_registrations/, { all: () => state.regs }],
+    [/^SELECT session_date, status FROM ccd_class_attendance WHERE ccd_class_id = \? AND student_registration_id = \?/, {
+      all: ([classId, studentId]) => state.attendance.filter((a) => a.ccd_class_id === classId && a.student_registration_id === studentId),
+    }],
     [/SELECT student_registration_id, session_date, status FROM ccd_class_attendance/, { all: () => state.attendance }],
     [/FROM ccd_class_table_assignments/, { all: () => [] }],
     [/INSERT INTO ccd_class_attendance/, { run: ([classId, studentId, date, status]) => {
@@ -69,8 +75,38 @@ const classes = [
   { id: 12, grade_level: '5', class_time: 'Monday 6:00 PM', classroom: 'Room 5', classKind: 'children', catechists: [{ id: 3, name: 'Other' }] },
 ];
 
+// In-memory stand-in for communications-store.js.
+const createFakeMessaging = () => {
+  const comm = { conversations: [], messages: [], notified: [] };
+  const groups = [
+    { id: 10, label: '2A', teachers: [{ id: 1 }], families: [{ id: 2, name: 'Parent', members: ['Ana'] }] },
+    { id: 12, label: '5', teachers: [{ id: 3 }], families: [{ id: 4, name: 'Lee', members: ['Cara'] }] },
+  ];
+  const store = {
+    users: async () => [],
+    list: async () => comm.conversations.map((c) => ({ ...c, parent_name: 'Parent', preview: 'hi', updated_at: null, unread: 0 })),
+    conversation: async (id) => comm.conversations.find((c) => c.id === id),
+    messages: async (id) => comm.messages.filter((m) => m.conversation_id === id),
+    markRead: async () => {},
+    saveMessage: async ({ classId, parentId, senderId, body, recipientIds }) => {
+      let conversation = comm.conversations.find((c) => c.class_id === classId && c.parent_id === parentId);
+      if (!conversation) {
+        conversation = { id: comm.conversations.length + 1, class_id: classId, parent_id: parentId };
+        comm.conversations.push(conversation);
+      }
+      const sender = { 1: ['Teacher', 'catechist'], 2: ['Parent', 'user'] }[senderId];
+      comm.messages.push({ id: comm.messages.length + 1, conversation_id: conversation.id, sender_id: senderId, body,
+        sender_name: sender[0], sender_role: sender[1], created_at: '2026-12-01T10:00:00Z' });
+      comm.notified.push(recipientIds);
+      return conversation.id;
+    },
+  };
+  return { comm, groups, store };
+};
+
 const startServer = async () => {
   const fake = createFakeDb();
+  const messaging = createFakeMessaging();
   const sent = [];
   const app = express();
   // Stand-in for express-session: one shared browser session, like the app's sign-in sheet.
@@ -95,6 +131,13 @@ const startServer = async () => {
       calculateAge: () => null,
       isPendingAcceptance: () => false,
       sendClassMessageEmail: async (mail) => { sent.push(mail); return { delivered: true, rejected: [] }; },
+      findClassForStudentReg: (reg, all) => all.find((c) => c.grade_level === reg.grade) || null,
+      getGradeLabel: (reg) => `Grade ${reg.grade}`,
+      registrationPayments: async (_db, userId) => (userId === 2
+        ? [{ id: 'p1', registration_id: 100, user_id: 2, student_full_name: 'Ana', amount: 50, paid_at: '2026-09-01T12:00:00Z', method: 'check' }]
+        : []),
+      getCommunicationStore: () => messaging.store,
+      getCommunicationGroups: async () => messaging.groups,
     },
   });
   app.use('/api', mobileApi.router);
@@ -117,19 +160,25 @@ const startServer = async () => {
   };
   const root = `http://127.0.0.1:${server.address().port}`;
   const redirectOf = async (path) => (await fetch(root + path, { redirect: 'manual' })).headers.get('location');
-  return { fake, sent, call, redirectOf, browserSession, root, close: () => server.close() };
+  return { fake, messaging, sent, call, redirectOf, browserSession, root, close: () => server.close() };
 };
 
-test('only teaching staff can sign in, and tokens are stored hashed', async (t) => {
+test('parents and staff can sign in, staff endpoints stay staff-only, and tokens are stored hashed', async (t) => {
   const s = await startServer();
   t.after(s.close);
   assert.equal((await s.call('POST', '/auth/login', { body: { email: 'teacher@example.test', password: 'wrong' } })).status, 401);
-  assert.equal((await s.call('POST', '/auth/login', { body: { email: 'parent@example.test', password: 'secret-pass' } })).status, 403);
+  const parent = await s.call('POST', '/auth/login', { body: { email: 'parent@example.test', password: 'secret-pass' } });
+  assert.equal(parent.status, 200);
+  assert.equal(parent.json.user.isStaff, false);
+  assert.equal((await s.call('GET', '/classes', { token: parent.json.token })).status, 403, 'parents cannot open teacher endpoints');
+  assert.equal((await s.call('PUT', '/classes/10/attendance', { token: parent.json.token, body: { date: '2026-09-13', records: [] } })).status, 403);
   const ok = await s.call('POST', '/auth/login', { body: { email: 'Teacher@example.test ', password: 'secret-pass' } });
   assert.equal(ok.status, 200);
   assert.equal(ok.json.user.role, 'catechist');
-  assert.equal(s.fake.state.tokens[0].tokenHash, hashToken(ok.json.token));
-  assert.notEqual(s.fake.state.tokens[0].tokenHash, ok.json.token);
+  assert.equal(ok.json.user.isStaff, true);
+  const stored = s.fake.state.tokens.find((t) => t.userId === 1);
+  assert.equal(stored.tokenHash, hashToken(ok.json.token));
+  assert.notEqual(stored.tokenHash, ok.json.token);
 
   assert.equal((await s.call('GET', '/me')).status, 401);
   assert.equal((await s.call('GET', '/me', { token: 'bogus' })).status, 401);
@@ -234,14 +283,13 @@ test('Sign in with Google hands the app a single-use code that only its PKCE ver
   assert.equal((await s.call('GET', '/me', { token: ok.json.token })).status, 200);
 });
 
-test('Google sign-in sends parents and failures back to the app as errors, and rejects bad requests', async (t) => {
+test('Google sign-in works for parents, sends failures back to the app as errors, and rejects bad requests', async (t) => {
   const s = await startServer();
   t.after(s.close);
   const start = `/api/auth/google/start?code_challenge=${pkceChallenge(verifier)}&state=${appState}`;
   await s.redirectOf(start);
   const parent = new URL(await s.redirectOf('/auth/google/callback?user=2'));
-  assert.match(parent.searchParams.get('error'), /catechists and parish staff/);
-  assert.equal(parent.searchParams.get('code'), null);
+  assert.ok(parent.searchParams.get('code'), 'parents can sign in with Google too');
 
   await s.redirectOf(start);
   const denied = new URL(await s.redirectOf('/auth/google/callback?user=999'));
@@ -252,4 +300,58 @@ test('Google sign-in sends parents and failures back to the app as errors, and r
     assert.equal((await fetch(`${s.root}/api/auth/google/start?${query}`, { redirect: 'manual' })).status, 400);
   }
   assert.equal((await s.call('POST', '/auth/google/exchange', { body: { code: 'nope', codeVerifier: 'short' } })).status, 400);
+});
+
+const signIn = async (s, email) => (await s.call('POST', '/auth/login', { body: { email, password: 'secret-pass' } })).json.token;
+
+test('a parent sees only their own children, with class, attendance and balance', async (t) => {
+  const s = await startServer();
+  t.after(s.close);
+  const teacher = await signIn(s, 'teacher@example.test');
+  await s.call('PUT', '/classes/10/attendance', { token: teacher, body: { date: '2026-09-13', records: [{ studentId: 100, status: 'present' }] } });
+
+  const family = await s.call('GET', '/family', { token: await signIn(s, 'parent@example.test') });
+  assert.equal(family.status, 200);
+  assert.deepEqual(family.json.children.map((c) => c.name), ['Ana', 'Dan']);
+  const [ana, dan] = family.json.children;
+  assert.equal(ana.statusLabel, 'Enrolled');
+  assert.equal(ana.class.name, 'Grade 2');
+  assert.deepEqual(ana.class.catechists, ['Teacher']);
+  assert.equal(ana.class.catechists.some((c) => typeof c !== 'string'), false, 'no teacher contact details');
+  assert.deepEqual(ana.attendance, { present: 1, absent: 0 });
+  assert.equal(dan.class, null, 'an application still in review has no class yet');
+  assert.equal(family.json.payments.balance, 100);
+  assert.equal(family.json.payments.totalPaid, 50);
+  assert.equal(family.json.payments.history[0].date, '2026-09-01');
+  assert.deepEqual(family.json.payments.history[0].students, ['Ana']);
+});
+
+test('parents and teachers share class conversations under the website\'s permission rules', async (t) => {
+  const s = await startServer();
+  t.after(s.close);
+  const parent = await signIn(s, 'parent@example.test');
+  const teacher = await signIn(s, 'teacher@example.test');
+  const other = await signIn(s, 'other@example.test');
+  const key = () => crypto.randomUUID();
+
+  const parentView = await s.call('GET', '/conversations', { token: parent });
+  assert.deepEqual(parentView.json.contacts.map((c) => [c.classId, c.parentId]), [[10, 2]]);
+  assert.equal((await s.call('POST', '/conversations/messages', { token: parent, body: { classId: 12, parentId: 4, body: 'hi', submissionKey: key() } })).status, 403);
+  assert.equal((await s.call('POST', '/conversations/messages', { token: parent, body: { classId: 10, parentId: 2, body: '  ', submissionKey: key() } })).status, 400);
+
+  const posted = await s.call('POST', '/conversations/messages', { token: parent, body: { classId: 10, parentId: 2, body: 'Ana will be late', submissionKey: key() } });
+  assert.equal(posted.status, 200);
+  assert.deepEqual(s.messaging.comm.notified[0], [1], 'the class teacher is notified');
+
+  const teacherList = await s.call('GET', '/conversations', { token: teacher });
+  assert.deepEqual(teacherList.json.conversations.map((c) => [c.id, c.parentId]), [[posted.json.conversationId, 2]]);
+  assert.deepEqual(teacherList.json.contacts.map((c) => c.parentId), [2]);
+  assert.equal((await s.call('GET', '/conversations', { token: other })).json.conversations.length, 0);
+  assert.equal((await s.call('GET', `/conversations/${posted.json.conversationId}`, { token: other })).status, 404);
+
+  await s.call('POST', '/conversations/messages', { token: teacher, body: { classId: 10, parentId: 2, body: 'Thanks!', submissionKey: key() } });
+  const thread = await s.call('GET', `/conversations/${posted.json.conversationId}`, { token: parent });
+  assert.equal(thread.json.canReply, true);
+  assert.deepEqual(thread.json.messages.map((m) => [m.body, m.mine, m.fromStaff]), [['Ana will be late', true, false], ['Thanks!', false, true]]);
+  assert.deepEqual(s.messaging.comm.notified[1], [2], 'the family is notified of the reply');
 });

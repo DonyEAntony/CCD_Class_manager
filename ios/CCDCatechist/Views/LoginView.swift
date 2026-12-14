@@ -22,10 +22,10 @@ struct LoginView: View {
                         Image(systemName: "book.closed.fill")
                             .font(.system(size: 44))
                             .foregroundStyle(Theme.gold)
-                        Text("CCD Catechist")
+                        Text("Faith Formation")
                             .font(.system(.largeTitle, design: .serif, weight: .semibold))
                             .foregroundStyle(Theme.navy)
-                        Text("Take attendance, view your class roster and reach families — from your phone.")
+                        Text("Families: see your children's classes, schedule and messages. Catechists: take attendance and reach families.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -102,7 +102,7 @@ struct LoginView: View {
                     }
                     .disabled(isSigningIn)
                 } footer: {
-                    Text("For catechists who sign in to the website with Google. Your Google email must match the email the parish office has on file for you.")
+                    Text("Use this if you sign in to the parish website with Google.")
                 }
             }
             .navigationBarTitleDisplayMode(.inline)

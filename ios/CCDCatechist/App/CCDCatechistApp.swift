@@ -26,7 +26,7 @@ struct RootView: View {
             case .signedOut:
                 LoginView()
             case .signedIn:
-                ClassListView()
+                if session.isStaff { StaffHomeView() } else { FamilyHomeView() }
             }
         }
         .animation(.default, value: session.state)

@@ -1,4 +1,9 @@
-// JSON API for the "CCD Catechist" iOS app (see ios/README.md).
+// JSON API for the Faith Formation iOS app (see ios/README.md).
+//
+// Any active account can sign in. What it can reach depends on its role, the same as
+// on the website: catechists and staff get their classes (roster, attendance, schedule,
+// emailing families); parents get their own children, class schedules, attendance and
+// payment balance. Both can use the two-way class conversations from /messages.
 //
 // The web app authenticates with a cookie session; a native app instead signs in once
 // and sends `Authorization: Bearer <token>` on every request. Only a SHA-256 hash of each
@@ -8,6 +13,8 @@
 // than re-implementing them, so both clients always agree on who is in a class.
 const crypto = require('crypto');
 const express = require('express');
+const { getDashboardPayments } = require('./dashboard-payments');
+const { canRead, canWrite, postFamilyMessage, validateMessage } = require('./communications');
 
 const TEACHING_ROLES = new Set(['admin', 'catechist', 'family_faith_leader']);
 const TOKEN_TTL_DAYS = 90;
@@ -24,7 +31,22 @@ const GOOGLE_PENDING_TTL_MS = 10 * 60 * 1000;
 const AUTH_CODE_TTL_MINUTES = 2;
 const PKCE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 const APP_STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
-const NOT_STAFF_MESSAGE = 'This app is for catechists and parish staff. Parents can use the website.';
+const STAFF_ONLY_MESSAGE = 'This part of the app is for catechists and parish staff.';
+// Registrations a parent sees as their children's current enrollment (as on the dashboard).
+const ACTIVE_CHILD_STATUSES = new Set(['in_progress', 'conditionally_accepted', 'admitted']);
+const CHILD_STATUS_LABELS = {
+  in_progress: 'Registration received',
+  conditionally_accepted: 'Conditionally accepted',
+  admitted: 'Enrolled',
+};
+const SUBMISSION_KEY_PATTERN = /^[a-f0-9-]{36}$/;
+
+const validDate = (value) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime()) ? date : null;
+};
+const dateOnly = (value) => validDate(value)?.toISOString().slice(0, 10) ?? null;
+const isoTime = (value) => validDate(value)?.toISOString() ?? null;
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const createToken = () => crypto.randomBytes(32).toString('base64url');
@@ -96,6 +118,7 @@ const publicUser = (user) => ({
   email: user.email,
   fullName: user.full_name || '',
   role: user.role,
+  isStaff: TEACHING_ROLES.has(user.role),
 });
 
 const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, googleStartPath = '/auth/google' }) => {
@@ -104,6 +127,8 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
     getUpcomingSessionDates, formatSessionDateValue, getClassLabel, isClassCatechist,
     calculateAge, isPendingAcceptance, sendClassMessageEmail,
+    findClassForStudentReg, getGradeLabel, registrationPayments,
+    getCommunicationStore, getCommunicationGroups,
   } = helpers;
   const limiter = createLoginLimiter();
 
@@ -131,9 +156,6 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     if (db.isDeletedAccount(user) || !Number(user.is_active)) {
       return res.redirect(appCallbackUrl({ state: pending.state, error: 'This account is no longer active.' }));
     }
-    if (!TEACHING_ROLES.has(user.role)) {
-      return res.redirect(appCallbackUrl({ state: pending.state, error: NOT_STAFF_MESSAGE }));
-    }
     const code = createToken();
     await db.prepare(`INSERT INTO mobile_auth_codes (user_id, code_hash, code_challenge, expires_at)
       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ${AUTH_CODE_TTL_MINUTES} MINUTE))`).run(user.id, hashToken(code), pending.challenge);
@@ -154,7 +176,7 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
       JOIN users u ON u.id = t.user_id
       WHERE t.token_hash = ? AND t.expires_at > NOW()
     `).get(hashToken(match[1]));
-    if (!row || db.isDeletedAccount(row) || Number(row.is_active) === 0 || !TEACHING_ROLES.has(row.role)) {
+    if (!row || db.isDeletedAccount(row) || Number(row.is_active) === 0) {
       return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
     }
     await db.prepare('UPDATE mobile_api_tokens SET last_used_at = NOW() WHERE id = ?').run(row.token_id);
@@ -162,6 +184,9 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     req.user = row;
     return next();
   });
+
+  const requireStaff = (req, res, next) => (TEACHING_ROLES.has(req.user.role)
+    ? next() : res.status(403).json({ error: STAFF_ONLY_MESSAGE }));
 
   // Registrations and classes are loaded once per request, then each class's roster is
   // derived from them — the class list would otherwise re-query every table per class.
@@ -236,9 +261,6 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
       limiter.fail(keys);
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
-    if (!TEACHING_ROLES.has(user.role)) {
-      return res.status(403).json({ error: NOT_STAFF_MESSAGE });
-    }
     if (Number(user.must_change_password) === 1) {
       return res.status(403).json({ error: 'Please sign in on the website once to set a new password, then try again.' });
     }
@@ -278,7 +300,6 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     if (!user || db.isDeletedAccount(user) || !Number(user.is_active)) {
       return res.status(401).json({ error: 'This account is no longer active.' });
     }
-    if (!TEACHING_ROLES.has(user.role)) return res.status(403).json({ error: NOT_STAFF_MESSAGE });
     return res.json(await issueToken(user, req.body?.deviceName));
   }));
 
@@ -289,7 +310,7 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
 
   router.get('/me', requireToken, (req, res) => res.json({ user: publicUser(req.user) }));
 
-  router.get('/classes', requireToken, wrap(async (req, res) => {
+  router.get('/classes', requireToken, requireStaff, wrap(async (req, res) => {
     const data = await loadRosterData();
     const classes = [];
     for (const ccdClass of data.allClasses.filter((c) => canTeach(req.user, c))) {
@@ -303,7 +324,7 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     res.json({ classes });
   }));
 
-  router.get('/classes/:id', requireToken, wrap(async (req, res) => {
+  router.get('/classes/:id', requireToken, requireStaff, wrap(async (req, res) => {
     const loaded = await loadClass(req.user, Number.parseInt(req.params.id, 10));
     if (!loaded) return res.status(404).json({ error: 'Class not found.' });
     const { ccdClass, partner, roster, classIds } = loaded;
@@ -364,7 +385,7 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
   // Saves a whole session's marks at once (the app queues taps while offline and sends
   // them together). Each mark is filed under the student's real owning class so data
   // stays correct if a combined class is later split, same as the web route.
-  router.put('/classes/:id/attendance', requireToken, wrap(async (req, res) => {
+  router.put('/classes/:id/attendance', requireToken, requireStaff, wrap(async (req, res) => {
     const loaded = await loadClass(req.user, Number.parseInt(req.params.id, 10));
     if (!loaded) return res.status(404).json({ error: 'Class not found.' });
     const batch = parseAttendanceBatch(req.body);
@@ -391,7 +412,7 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
 
   // Emails the families of the selected students (one Bcc'd message, copy to the sender),
   // mirroring the web compose dialog's default plain-text mode.
-  router.post('/classes/:id/message', requireToken, wrap(async (req, res) => {
+  router.post('/classes/:id/message', requireToken, requireStaff, wrap(async (req, res) => {
     const loaded = await loadClass(req.user, Number.parseInt(req.params.id, 10));
     if (!loaded) return res.status(404).json({ error: 'Class not found.' });
     const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim().slice(0, 200) : '';
@@ -423,6 +444,162 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     if (!result?.delivered) return res.status(502).json({ error: 'The message could not be sent. Please try again later.' });
     const rejected = new Set((result.rejected || []).map((a) => String(a).toLowerCase()));
     res.json({ ok: true, sentCount: bcc.filter((a) => !rejected.has(a.toLowerCase())).length, missingEmail: missing });
+  }));
+
+
+  // ---- Parents -------------------------------------------------------------------
+
+  // A parent's children (their own registrations only, as on the website dashboard),
+  // each child's class, upcoming class days and attendance, plus the family balance.
+  router.get('/family', requireToken, wrap(async (req, res) => {
+    const registrations = await db.prepare(
+      'SELECT * FROM student_registrations WHERE user_id = ? AND archived_at IS NULL ORDER BY student_full_name ASC'
+    ).all(req.user.id);
+    const allClasses = await getCcdClasses();
+    const today = formatSessionDateValue(new Date());
+
+    const children = [];
+    for (const reg of registrations.filter((r) => ACTIVE_CHILD_STATUSES.has(r.status))) {
+      // Only an accepted child is placed in a class; an application still in review
+      // shows its status without a class, schedule or teachers.
+      const accepted = reg.status !== 'in_progress';
+      const ccdClass = accepted ? findClassForStudentReg(reg, allClasses) : null;
+      let upcoming = [];
+      let present = 0;
+      let absent = 0;
+      if (ccdClass) {
+        const sessions = await loadSessions(ccdClass);
+        upcoming = sessions.filter((item) => item.date >= today).slice(0, 8);
+        const pastDates = new Set(sessions.filter((item) => !item.tentative && item.date <= today).map((item) => item.date));
+        const rows = await db.prepare(
+          'SELECT session_date, status FROM ccd_class_attendance WHERE ccd_class_id = ? AND student_registration_id = ?'
+        ).all(ccdClass.id, reg.id);
+        rows.forEach((row) => {
+          if (!pastDates.has(formatSessionDateValue(new Date(row.session_date)))) return;
+          if (row.status === 'present') present += 1;
+          if (row.status === 'absent') absent += 1;
+        });
+      }
+      children.push({
+        id: reg.id,
+        name: reg.student_full_name || '',
+        grade: getGradeLabel(reg),
+        status: reg.status,
+        statusLabel: CHILD_STATUS_LABELS[reg.status] || reg.status,
+        schoolYear: reg.school_year || '',
+        class: ccdClass ? {
+          id: ccdClass.id,
+          name: getClassLabel(ccdClass),
+          classTime: ccdClass.class_time || '',
+          classroom: ccdClass.classroom || '',
+          catechists: (ccdClass.catechists || []).map((c) => c.name || 'Catechist'),
+        } : null,
+        upcomingSessions: upcoming,
+        attendance: { present, absent },
+      });
+    }
+
+    const summary = getDashboardPayments(registrations, req.user.id, await registrationPayments(db, req.user.id));
+    res.json({
+      children,
+      payments: {
+        // null when the office still has to confirm the family's charges (see
+        // dashboard-payments.js); the app then says so instead of showing a number.
+        balance: summary.balance,
+        totalPaid: summary.totalRecorded,
+        needsOfficeReview: summary.issues.length > 0,
+        years: summary.years.map((year) => ({ schoolYear: year.year, fees: year.fees, paid: year.paid, balance: year.balance })),
+        history: summary.payments.map((payment) => ({
+          id: String(payment.id),
+          amount: payment.amount,
+          date: dateOnly(payment.date),
+          method: payment.method || '',
+          students: payment.names,
+        })),
+      },
+    });
+  }));
+
+  // ---- Messages (parents and staff) -------------------------------------------------
+  // The same class conversations as the website's /messages page, with the same
+  // permission rules (communications.js canRead/canWrite).
+
+  const loadMessaging = async () => ({ store: getCommunicationStore(), groups: await getCommunicationGroups() });
+
+  router.get('/conversations', requireToken, wrap(async (req, res) => {
+    const { store, groups } = await loadMessaging();
+    const groupById = new Map(groups.map((group) => [group.id, group]));
+    const rows = await store.list(req.user);
+    const manages = (group) => req.user.role === 'admin' || group.teachers.some((t) => t.id === req.user.id);
+    res.json({
+      conversations: rows
+        .filter((row) => canRead(req.user, row, groupById.get(row.class_id)))
+        .map((row) => ({
+          id: row.id,
+          classId: row.class_id,
+          parentId: row.parent_id,
+          classLabel: groupById.get(row.class_id).label,
+          familyName: row.parent_name || 'Family',
+          preview: row.preview || '',
+          updatedAt: isoTime(row.updated_at),
+          unread: Number(row.unread) || 0,
+        })),
+      // Who this user can start a conversation with: a parent writes to each of their
+      // children's class teams; staff write to the families in classes they teach.
+      contacts: groups.flatMap((group) => group.families
+        .filter((family) => family.id === req.user.id || manages(group))
+        .map((family) => ({
+          classId: group.id,
+          parentId: family.id,
+          label: family.id === req.user.id ? group.label : `${family.name} (${family.members.join(', ')})`,
+          detail: family.id === req.user.id ? `Class team · ${family.members.join(', ')}` : group.label,
+        }))),
+    });
+  }));
+
+  router.get('/conversations/:id', requireToken, wrap(async (req, res) => {
+    const { store, groups } = await loadMessaging();
+    const conversation = await store.conversation(Number.parseInt(req.params.id, 10) || 0);
+    const group = groups.find((item) => item.id === conversation?.class_id);
+    if (!canRead(req.user, conversation, group)) return res.status(404).json({ error: 'Conversation not found.' });
+    const messages = await store.messages(conversation.id);
+    if (messages.length) await store.markRead(conversation.id, req.user.id, messages[messages.length - 1].id);
+    res.json({
+      id: conversation.id,
+      classId: conversation.class_id,
+      parentId: conversation.parent_id,
+      classLabel: group.label,
+      familyName: conversation.parent_name || 'Family',
+      canReply: canWrite(req.user, conversation, group),
+      messages: messages.map((message) => ({
+        id: message.id,
+        body: message.body,
+        senderName: message.sender_name || '',
+        fromStaff: TEACHING_ROLES.has(message.sender_role),
+        mine: message.sender_id === req.user.id,
+        createdAt: message.created_at,
+      })),
+    });
+  }));
+
+  // Posts to a family's class conversation, creating it on first use. submissionKey (a
+  // UUID the app generates per message) makes a retried send land only once.
+  router.post('/conversations/messages', requireToken, wrap(async (req, res) => {
+    const classId = Number(req.body?.classId);
+    const parentId = Number(req.body?.parentId);
+    const body = req.body?.body;
+    const submissionKey = typeof req.body?.submissionKey === 'string' ? req.body.submissionKey.toLowerCase() : '';
+    if (!validateMessage(body) || !SUBMISSION_KEY_PATTERN.test(submissionKey)) {
+      return res.status(400).json({ error: 'Enter a message of 1–5,000 characters.' });
+    }
+    const { store, groups } = await loadMessaging();
+    const group = groups.find((item) => item.id === classId);
+    const conversation = { class_id: classId, parent_id: parentId };
+    if (!group || !canWrite(req.user, conversation, group)) {
+      return res.status(403).json({ error: 'This conversation is not available for messaging.' });
+    }
+    const id = await postFamilyMessage({ store, user: req.user, conversation, group, body, submissionKey });
+    res.json({ conversationId: id });
   }));
 
   router.use((req, res) => res.status(404).json({ error: 'Not found.' }));

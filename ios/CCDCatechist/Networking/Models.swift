@@ -7,6 +7,8 @@ struct User: Codable, Equatable {
     let email: String
     let fullName: String
     let role: String
+    /// Catechists, Family Faith leaders and admins. Everyone else is a parent/family account.
+    let isStaff: Bool
 
     var displayName: String { fullName.isEmpty ? email : fullName }
 
@@ -14,7 +16,8 @@ struct User: Codable, Equatable {
         switch role {
         case "admin": return "Administrator"
         case "family_faith_leader": return "Family Faith Leader"
-        default: return "Catechist"
+        case "catechist": return "Catechist"
+        default: return "Parent / Family"
         }
     }
 }
@@ -164,5 +167,165 @@ enum SessionDate {
     static func long(_ value: String) -> String {
         guard let date = date(value) else { return value }
         return date.formatted(date: .complete, time: .omitted)
+    }
+}
+
+// MARK: - Parents
+
+struct FamilyResponse: Decodable {
+    let children: [Child]
+    let payments: FamilyPayments
+}
+
+struct Child: Decodable, Hashable, Identifiable {
+    let id: Int
+    let name: String
+    let grade: String
+    let status: String
+    let statusLabel: String
+    let schoolYear: String
+    let classInfo: ChildClass?
+    let upcomingSessions: [ClassSession]
+    let attendance: AttendanceSummary
+
+    enum CodingKeys: String, CodingKey {
+        case classInfo = "class"
+        case id, name, grade, status, statusLabel, schoolYear, upcomingSessions, attendance
+    }
+
+    var isEnrolled: Bool { status == "admitted" }
+}
+
+struct ChildClass: Decodable, Hashable {
+    let id: Int
+    let name: String
+    let classTime: String
+    let classroom: String
+    let catechists: [String]
+}
+
+struct AttendanceSummary: Decodable, Hashable {
+    let present: Int
+    let absent: Int
+}
+
+struct FamilyPayments: Decodable, Hashable {
+    /// nil while the office still needs to confirm the family's charges.
+    let balance: Double?
+    let totalPaid: Double?
+    let needsOfficeReview: Bool
+    let years: [PaymentYear]
+    let history: [PaymentRecord]
+}
+
+struct PaymentYear: Decodable, Hashable, Identifiable {
+    let schoolYear: String
+    let fees: Double
+    let paid: Double
+    let balance: Double?
+
+    var id: String { schoolYear }
+}
+
+struct PaymentRecord: Decodable, Hashable, Identifiable {
+    let id: String
+    let amount: Double?
+    let date: String?
+    let method: String
+    let students: [String]
+}
+
+enum Money {
+    static func format(_ amount: Double) -> String {
+        amount.formatted(.currency(code: "USD"))
+    }
+}
+
+// MARK: - Messages
+
+struct ConversationListResponse: Decodable {
+    let conversations: [ConversationSummary]
+    let contacts: [MessageContact]
+}
+
+struct ConversationSummary: Decodable, Hashable, Identifiable {
+    let id: Int
+    let classId: Int
+    let parentId: Int
+    let classLabel: String
+    let familyName: String
+    let preview: String
+    let updatedAt: String?
+    let unread: Int
+}
+
+/// Someone this user can start (or continue) a conversation with: one family in one class.
+struct MessageContact: Decodable, Hashable, Identifiable {
+    let classId: Int
+    let parentId: Int
+    let label: String
+    let detail: String
+
+    var id: String { "\(classId):\(parentId)" }
+}
+
+/// Where a conversation screen points: an existing conversation, or a new one with a
+/// family's class team that is created when the first message is sent.
+struct ConversationTarget: Hashable {
+    let classId: Int
+    let parentId: Int
+    let title: String
+    var conversationId: Int?
+}
+
+struct ConversationDetail: Decodable {
+    let id: Int
+    let classId: Int
+    let parentId: Int
+    let classLabel: String
+    let familyName: String
+    let canReply: Bool
+    let messages: [ChatMessage]
+}
+
+struct ChatMessage: Decodable, Hashable, Identifiable {
+    let id: Int
+    let body: String
+    let senderName: String
+    let fromStaff: Bool
+    let mine: Bool
+    let createdAt: String
+
+    var date: Date? { Timestamp.date(createdAt) }
+}
+
+struct PostMessageRequest: Encodable {
+    let classId: Int
+    let parentId: Int
+    let body: String
+    let submissionKey: String
+}
+
+struct PostMessageResponse: Decodable {
+    let conversationId: Int
+}
+
+enum Timestamp {
+    private static let parser = ISO8601DateFormatter()
+
+    static func date(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return parser.date(from: value)
+    }
+
+    /// "3:05 PM" today, "Mon" this week, otherwise "Dec 1".
+    static func short(_ value: String?) -> String {
+        guard let date = date(value) else { return "" }
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+        if let days = calendar.dateComponents([.day], from: date, to: .now).day, days < 7 {
+            return date.formatted(.dateTime.weekday(.abbreviated))
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
     }
 }

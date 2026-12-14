@@ -1,30 +1,52 @@
-# CCD Catechist (iOS)
+# Faith Formation (iOS)
 
-A native iPhone and iPad app for catechists and Faith Formation staff. It connects to
-this server's mobile API (`/api/mobile/v1`, implemented in `mobile-api.js`) and covers
-what a catechist needs during class:
+A native iPhone and iPad app for St Matthew Faith Formation **families and catechists**.
+It connects to this server's mobile API (`/api/mobile/v1`, implemented in
+`mobile-api.js`). After sign-in it shows different screens depending on the account's
+role. (The Xcode project and target are still named `CCDCatechist`; the home-screen
+name is **Faith Formation**.)
 
-- **My Classes**: every class you are assigned to, with the time, room, student count and
-  next class day. Combined sections show as one class, as on the website.
+## Parents and families (any non-staff account)
+
+- **My Family**: each registered child with their registration status, class, time,
+  room and catechists' names. Each child's page also shows upcoming class days
+  (including retreats, rehearsals and Masses) and present/absent counts for the year.
+  The **Next class** card shows the soonest class day across all children.
+- **Registration fees**: balance due, total paid, a breakdown by school year and the
+  payment history. If the office still has to confirm a family's charges, the app says
+  so instead of showing a balance, as the website does.
+- **Messages**: conversations with each child's class team, the same threads as the
+  website's Messages page. A parent can start a conversation from Messages or from a
+  child's page. The class team is notified by email.
+
+An application still in review shows its status only. The class, schedule and
+catechists appear once the office accepts it.
+
+## Catechists and staff (catechist, family_faith_leader, admin)
+
+- **Classes**: every class you are assigned to, with the time, room, student count and
+  next class day. Combined sections show as one class, as on the website. Admins see
+  every class.
 - **Attendance**: pick a class day, tap ✓ (present) or ✕ (absent) for each student, or
   mark everyone else present at once. Changes save automatically. If the connection
   drops, unsaved marks stay on screen with a **Retry** button.
 - **Roster**: searchable list. A student's page shows notes for the catechist,
   attendance totals and rate, and parent contact details with one-tap call, text and
   email.
-- **Schedule**: the class calendar (class days, retreats, rehearsals, Masses). Tap a day to
-  take attendance for it.
-- **Message families**: email the families of selected students. It sends one Bcc'd
+- **Schedule**: the class calendar. Tap a day to take attendance for it.
+- **Email families**: email the families of selected students. It sends one Bcc'd
   email, with a copy to you, the same as the website's compose dialog.
+- **Messages**: two-way conversations with the families in your classes.
+- **My Family**: appears only if you also have children registered.
 
-Catechists can sign in with their website email and password, or with **Sign in with
-Google** when the server has Google login configured (`GOOGLE_CLIENT_ID` and
-`GOOGLE_CLIENT_SECRET`). Google sign-in reuses the website's existing Google OAuth
-client and callback, so you don't need any extra Google Cloud setup.
+## Signing in
 
-Signing in requires an account with the **catechist**, **family_faith_leader** or
-**admin** role. Parent accounts are refused. Catechists see only their assigned classes;
-admins see every class.
+Anyone with an active website account can sign in with their email and password, or
+with **Sign in with Google** when the server has Google login configured
+(`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`). Google sign-in reuses the website's
+existing Google OAuth client and callback, so you don't need any extra Google Cloud setup.
+The server decides what each account can see. Teacher endpoints return 403 for parent
+accounts, and parents only ever receive their own children's data.
 
 ## Requirements
 
@@ -39,17 +61,19 @@ admins see every class.
    If `org.stmatthew.ccdcatechist` is already taken, change the bundle identifier.
 3. Choose a simulator or your iPhone and press **Run** (⌘R).
 4. In the app, enter the parish website address (for example
-   `https://faithformation.example.org`) and a catechist's email and password.
+   `https://faithformation.example.org`) and a parent's or catechist's email and password.
 
 New Swift files added under `ios/CCDCatechist/` are picked up automatically; you do not
 need to add them to the project.
 
-## Distributing to catechists
+## Distributing the app
 
-- **TestFlight** (recommended): Product › Archive, then upload to App Store Connect and
-  invite catechists by email. Requires an Apple Developer Program membership.
-- **Apple Business Manager / custom app**: an option for distributing privately to parish
-  staff without a public App Store listing.
+- **TestFlight**: Product › Archive, then upload to App Store Connect and invite testers
+  by email. Good for a pilot with a few catechists and families. Requires an Apple
+  Developer Program membership.
+- **App Store**: now that parents use the app, a public listing (or an unlisted App
+  Store app) is the practical way to reach every family. Apple's review needs a privacy
+  policy URL and a demo account. An unlisted app is reachable only by direct link.
 
 ## Server API
 
@@ -67,6 +91,17 @@ except the sign-in endpoints needs `Authorization: Bearer <token>`.
 | GET | `/classes/:id?date=YYYY-MM-DD` | Class info, schedule, roster with status for that date |
 | PUT | `/classes/:id/attendance` | `{date, records:[{studentId, status}]}` where status is `present`, `absent` or `unmarked` |
 | POST | `/classes/:id/message` | `{subject, message, studentIds}` → `{sentCount, missingEmail}` |
+| GET | `/family` | Your children (status, class, upcoming days, attendance) and payment summary |
+| GET | `/conversations` | Conversations you can read, plus `contacts` you can start one with |
+| GET | `/conversations/:id` | Messages in one conversation (marks it read) and `canReply` |
+| POST | `/conversations/messages` | `{classId, parentId, body, submissionKey}` → `{conversationId}` |
+
+`/me` and the sign-in responses include `user.isStaff`. The `/classes` endpoints are staff
+only (403 for others). `/family` and the conversation endpoints work for every account;
+`/family` returns only the signed-in account's own registrations. The conversation
+endpoints use the same `canRead`/`canWrite` rules and email notifications as the
+website's Messages page (`postFamilyMessage` in `communications.js`). `submissionKey` is a
+UUID per message, so a retried send is saved only once.
 
 Security notes:
 
@@ -86,7 +121,9 @@ Security notes:
   3. The app checks the state value, then exchanges the code together with its PKCE
      verifier for a token. A code is deleted after one attempt.
 - Google accounts are matched to parish accounts by email, as on the website. A Google
-  account that isn't a catechist or staff account is refused.
+  email the parish doesn't know creates a new family account, exactly as signing in on
+  the website does. That account sees no children until they register some, and it
+  can't reach any class data.
 - Accounts flagged to change their password must sign in on the website first.
 - GitHub-only accounts cannot sign in to the app.
 

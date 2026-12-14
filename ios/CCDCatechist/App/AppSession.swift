@@ -12,6 +12,9 @@ final class AppSession {
     enum State { case checking, signedOut, signedIn }
 
     private static let serverKey = "serverURL"
+    // Name, email and role of the signed-in account (not the token), so the right home
+    // screen (family or teacher) appears even when the app launches offline.
+    private static let userKey = "signedInUser"
     static let defaultServer = "https://"
 
     private(set) var state: State = .checking
@@ -22,6 +25,20 @@ final class AppSession {
     init() {
         serverAddress = UserDefaults.standard.string(forKey: Self.serverKey) ?? Self.defaultServer
         token = KeychainStore.load()
+        if token != nil, let data = UserDefaults.standard.data(forKey: Self.userKey) {
+            user = try? JSONDecoder().decode(User.self, from: data)
+        }
+    }
+
+    /// Staff see their classes; everyone else sees the family screens.
+    var isStaff: Bool { user?.isStaff ?? false }
+
+    private static func saveUser(_ user: User?) {
+        if let user, let data = try? JSONEncoder().encode(user) {
+            UserDefaults.standard.set(data, forKey: userKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: userKey)
+        }
     }
 
     var serverURL: URL? {
@@ -45,12 +62,14 @@ final class AppSession {
         do {
             let response: MeResponse = try await client.get("me")
             user = response.user
+            Self.saveUser(response.user)
             state = .signedIn
         } catch let error as APIError where error.isUnauthorized {
             clearCredentials()
         } catch {
-            // Offline at launch: keep the saved sign-in; screens will show their own errors.
-            state = .signedIn
+            // Offline at launch: keep the saved sign-in (and cached role); screens will
+            // show their own connection errors. Without a cached role, ask to sign in.
+            state = user == nil ? .signedOut : .signedIn
         }
     }
 
@@ -124,6 +143,7 @@ final class AppSession {
         KeychainStore.save(response.token)
         token = response.token
         user = response.user
+        Self.saveUser(response.user)
         state = .signedIn
     }
 
@@ -165,6 +185,7 @@ final class AppSession {
         KeychainStore.delete()
         token = nil
         user = nil
+        Self.saveUser(nil)
         state = .signedOut
     }
 }
