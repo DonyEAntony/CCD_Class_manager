@@ -68,9 +68,10 @@ need to add them to the project.
 
 ## Distributing the app
 
-- **TestFlight**: Product › Archive, then upload to App Store Connect and invite testers
-  by email. Good for a pilot with a few catechists and families. Requires an Apple
-  Developer Program membership.
+- **TestFlight**: run the **iOS TestFlight** GitHub Actions workflow (no Mac needed; see
+  [TestFlight from GitHub Actions](#testflight-from-github-actions-no-mac) below), or on a
+  Mac use Product › Archive and upload. Then invite testers by email. Good for a pilot with
+  a few catechists and families. Requires an Apple Developer Program membership.
 - **App Store**: now that parents use the app, a public listing (or an unlisted App
   Store app) is the practical way to reach every family. An unlisted app is reachable
   only by direct link. Apple's review needs:
@@ -86,6 +87,114 @@ need to add them to the project.
   - **In-app account deletion** (guideline 5.1.1(v)) is built in: Account › Delete Account.
     Tell reviewers where it is, and give them a throwaway account for trying it, because
     deletion can't be undone.
+
+## TestFlight from GitHub Actions (no Mac)
+
+`.github/workflows/ios-testflight.yml` archives a signed release build on a GitHub-hosted
+Mac and uploads it to TestFlight. Every step below works from Windows, Linux or a browser.
+You do this setup once; after that, each release is one click.
+
+### 1. One-time setup at Apple
+
+You need an Apple Developer Program membership (the parish or diocese can enroll as an
+organization).
+
+1. **Team ID**: [developer.apple.com/account](https://developer.apple.com/account) ›
+   Membership details. It is 10 characters, like `AB12CD34EF`.
+2. **App ID**: Certificates, Identifiers & Profiles › Identifiers › **+** › App IDs › App.
+   Choose an *Explicit* bundle ID of `org.stmatthew.ccdcatechist`. The app needs no extra
+   capabilities. If that ID is taken, pick another and change `PRODUCT_BUNDLE_IDENTIFIER`
+   in the Xcode project and `BUNDLE_ID` in the workflow to match.
+3. **App record**: [App Store Connect](https://appstoreconnect.apple.com) › Apps › **+** ›
+   New App. Choose iOS, the bundle ID from step 2, name "Faith Formation" (or the name
+   you want on the Home Screen listing), and any SKU, such as `faith-formation-ios`.
+
+### 2. Distribution certificate (.p12), made with OpenSSL
+
+On a Mac, Keychain Access makes these. Without one, use OpenSSL instead (Git Bash on
+Windows includes it):
+
+```sh
+# A private key and a certificate signing request. Keep distribution.key private.
+openssl genrsa -out distribution.key 2048
+openssl req -new -key distribution.key -out distribution.csr \
+  -subj "/emailAddress=faithformation@saintmatthewcatholicchurch.org/CN=St Matthew Faith Formation/C=US"
+```
+
+In Certificates, Identifiers & Profiles › Certificates › **+**, choose **Apple
+Distribution**, upload `distribution.csr` and download `distribution.cer`. Then:
+
+```sh
+curl -sO https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+openssl x509 -inform DER -in distribution.cer -out distribution.pem
+openssl x509 -inform DER -in AppleWWDRCAG3.cer -out wwdr.pem
+# -legacy is for OpenSSL 3 (macOS can't read its newer .p12 format); drop it on OpenSSL 1.1.
+openssl pkcs12 -export -legacy -inkey distribution.key -in distribution.pem \
+  -certfile wwdr.pem -name "Apple Distribution" -out distribution.p12
+```
+
+Choose a strong password when asked: it becomes `IOS_DISTRIBUTION_CERT_PASSWORD`. A team
+can have only a few distribution certificates, so keep `distribution.p12` and its password
+somewhere safe (a password manager), not in the repository.
+
+### 3. App Store provisioning profile
+
+Certificates, Identifiers & Profiles › Profiles › **+** › Distribution › **App Store
+Connect**. Choose the App ID from step 1 and the certificate from step 2, name it (for
+example "Faith Formation App Store") and download the `.mobileprovision` file.
+
+### 4. App Store Connect API key (for the upload)
+
+App Store Connect › Users and Access › Integrations › App Store Connect API › Team Keys ›
+**+**. Give it the **App Manager** role. Download the `AuthKey_XXXXXXXXXX.p8` file; Apple
+lets you download it only once. Note the **Key ID** and the **Issuer ID** shown on that
+page.
+
+### 5. Repository secrets
+
+In GitHub: the repository's Settings › Secrets and variables › Actions › New repository
+secret. Files are stored base64-encoded. With the GitHub CLI (`gh`), from the folder with
+the files:
+
+```sh
+gh secret set APPLE_TEAM_ID --body "AB12CD34EF"
+base64 -w0 distribution.p12 | gh secret set IOS_DISTRIBUTION_CERT_BASE64
+gh secret set IOS_DISTRIBUTION_CERT_PASSWORD          # prompts for the .p12 password
+base64 -w0 "Faith_Formation_App_Store.mobileprovision" | gh secret set IOS_PROVISIONING_PROFILE_BASE64
+gh secret set APP_STORE_CONNECT_KEY_ID --body "XXXXXXXXXX"
+gh secret set APP_STORE_CONNECT_ISSUER_ID --body "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+base64 -w0 AuthKey_XXXXXXXXXX.p8 | gh secret set APP_STORE_CONNECT_KEY_BASE64
+```
+
+Without `gh`, paste each value into the web form. To get a file's base64 text in Windows
+PowerShell, run `[Convert]::ToBase64String([IO.File]::ReadAllBytes("distribution.p12")) | Set-Clipboard`
+(on a Mac, `base64 -i distribution.p12 | pbcopy`).
+
+### 6. Upload a build
+
+Actions › **iOS TestFlight** › Run workflow. The workflow shows up there once it is on the
+default branch. It checks the secrets and the profile, archives, signs and uploads, then
+removes the certificate and keys from the runner. After a few minutes to an hour of
+processing, the build appears in App Store Connect › TestFlight:
+
+- **Internal testers** (people on your App Store Connect team) can install it right away.
+- **External testers** (catechists and parents by email or public link) need Apple's quick
+  Beta App Review for the first build of each version. Give the reviewers a demo account.
+
+Notes:
+
+- **Build numbers** default to the workflow's run number, so each upload is higher than
+  the last. To start higher (say, after uploading from a Mac), enter a number when you run it.
+- **Version**: change `MARKETING_VERSION` (now `1.0`) in the Xcode project for each App
+  Store release.
+- **Export compliance**: `ios/Info.plist` sets `ITSAppUsesNonExemptEncryption` to `NO`,
+  because the app's only encryption is HTTPS and the Keychain, provided by iOS. That answers
+  App Store Connect's encryption question for every build. If the app ever adds its own
+  encryption, revisit it.
+- **Renewal**: the certificate lasts a year, and the profile expires with it. Before then,
+  repeat steps 2, 3 and 5. The workflow prints the profile's expiry date on each run.
+- **Cost**: macOS runner minutes count 10× against private-repository Actions minutes. An
+  upload takes about 10 to 15 minutes.
 
 ## Server API
 

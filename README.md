@@ -31,8 +31,10 @@ depends on the signed-in account's role:
   class schedules, email families and reply to family messages.
 
 Everyone signs in with a password or with Google. The app uses the token-authenticated
-JSON API in `mobile-api.js` (`/api/mobile/v1`). See [ios/README.md](ios/README.md) for
-build and API details.
+JSON API in `mobile-api.js` (`/api/mobile/v1`). GitHub Actions compiles the app on every
+change (`ios-build.yml`) and, when run by hand, signs it and uploads it to TestFlight
+(`ios-testflight.yml`), so no Mac is needed. See [ios/README.md](ios/README.md) for build,
+TestFlight setup and API details.
 
 ## Payment history
 

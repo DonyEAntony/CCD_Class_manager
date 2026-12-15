@@ -58,7 +58,7 @@ jobs:
             lineno="${rest%%:*}"; rest="${rest#*:}"
             col="${rest%%:*}"; rest="${rest#*: }"
             level="${rest%%:*}"; message="${rest#*: }"
-            echo "::${level} file=${path#$root},line=${lineno},col=${col}::${message}"
+            echo "::${level} file=${path#"$root"},line=${lineno},col=${col}::${message}"
           done
           errors=$(grep -cE '^/.+:[0-9]+:[0-9]+: error: ' build.log || true)
           echo "### iOS build: ${errors} compiler error(s)" >> "$GITHUB_STEP_SUMMARY"
