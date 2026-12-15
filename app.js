@@ -4936,6 +4936,27 @@ app.post('/reset-password', asyncHandler(async (req, res) => {
 const mobileApi = createMobileApi({
   db,
   bcrypt,
+  // Tells the office that someone deleted their account in the app, so staff can review
+  // the registration records that were kept (see the privacy policy). Recipients:
+  // ACCOUNT_DELETION_NOTIFY_EMAIL, falling back to ADMIN_EMAIL.
+  notifyAccountDeleted: async (former) => {
+    const recipients = [...new Set(`${process.env.ACCOUNT_DELETION_NOTIFY_EMAIL || process.env.ADMIN_EMAIL || ''}`
+      .split(/[,;]/).map((address) => address.trim()).filter((address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)))];
+    if (!recipients.length) {
+      console.warn('[mail] Account deletion notice skipped: set ACCOUNT_DELETION_NOTIFY_EMAIL (or ADMIN_EMAIL)');
+      return;
+    }
+    await sendClassMessageEmail({
+      to: recipients.join(', '),
+      subject: 'Account deleted in the Faith Formation app',
+      senderName: 'Saint Matthew Faith Formation',
+      message: `${former.name || 'A user'} (${former.email}, role: ${former.role}, user #${former.id}) deleted their account in the Faith Formation app on ${new Date().toISOString().slice(0, 10)}.\n\n`
+        + 'Their sign-in and contact details have been removed and they can no longer sign in. '
+        + 'Registrations, attendance, payment and message records linked to the account were kept.\n\n'
+        + 'Please review those records and remove anything the parish does not need to keep, '
+        + 'and reply to the person within 30 days if they asked about their data (see the privacy policy).',
+    });
+  },
   googleConfigured: () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
   helpers: {
     getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,

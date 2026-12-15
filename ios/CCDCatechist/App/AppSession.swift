@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import Observation
 import Security
+import SwiftUI // WebAuthenticationSession (Sign in with Google) is in the SwiftUI part of AuthenticationServices
 import UIKit
 
 /// Holds who is signed in and which parish server the app talks to.
@@ -168,6 +169,17 @@ final class AppSession {
         if let client {
             let _: OKResponse? = try? await client.send("POST", "auth/logout", body: Optional<String>.none)
         }
+        clearCredentials()
+    }
+
+    /// Permanently deletes the signed-in account on the server, then signs out locally.
+    /// Throws (and stays signed in) if the server refuses, e.g. for the only administrator.
+    func deleteAccount() async throws {
+        guard let client else {
+            throw APIError(message: "The server address is not valid.", status: nil)
+        }
+        struct Confirmation: Encodable { let confirm = "DELETE" }
+        let _: OKResponse = try await client.send("POST", "account/delete", body: Confirmation())
         clearCredentials()
     }
 

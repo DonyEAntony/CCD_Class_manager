@@ -121,7 +121,10 @@ const publicUser = (user) => ({
   isStaff: TEACHING_ROLES.has(user.role),
 });
 
-const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, googleStartPath = '/auth/google' }) => {
+const createMobileApi = ({
+  db, bcrypt, helpers, googleConfigured = () => false, googleStartPath = '/auth/google',
+  notifyAccountDeleted = () => {},
+}) => {
   const {
     getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
     getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
@@ -600,6 +603,48 @@ const createMobileApi = ({ db, bcrypt, helpers, googleConfigured = () => false, 
     }
     const id = await postFamilyMessage({ store, user: req.user, conversation, group, body, submissionKey });
     res.json({ conversationId: id });
+  }));
+
+
+  // ---- Account deletion (App Store guideline 5.1.1(v)) ------------------------------
+  //
+  // Deletes the signed-in account. Registrations, attendance, payment and message records
+  // stay as parish records (other tables reference users.id, and the privacy policy says
+  // sacramental records may be kept), but the account itself is anonymized: name, phone,
+  // password and Google link are removed and the email is replaced, so it can never be
+  // signed into or reactivated (the website's Google sign-in reactivates soft-deleted
+  // accounts by email), and the address is free for a brand-new account. Every app sign-in
+  // is revoked; web sessions end on their next request (requireAuth rejects deleted users).
+  // The office is emailed so it can review the records left behind.
+  router.post('/account/delete', requireToken, wrap(async (req, res) => {
+    if (req.body?.confirm !== 'DELETE') {
+      return res.status(400).json({ error: 'Please confirm that you want to delete your account.' });
+    }
+    const user = req.user;
+    if (user.role === 'admin') {
+      const others = await db.prepare(`SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND id <> ?
+        AND is_active = 1 AND COALESCE(account_status, 'active') <> 'deleted'`).get(user.id);
+      if (!Number(others?.count)) {
+        return res.status(409).json({ error: 'You are the only administrator. Make someone else an administrator on the website before deleting your account.' });
+      }
+    }
+    const former = { id: user.id, name: user.full_name || '', email: user.email, role: user.role };
+    await db.transaction(async (tx) => {
+      await tx.prepare(`UPDATE users SET is_active = 0, account_status = 'deleted', email = ?,
+          full_name = NULL, first_name = NULL, last_name = NULL, phone = NULL,
+          password_hash = NULL, provider = 'local', provider_id = NULL, must_change_password = 0,
+          email_verification_token = NULL, email_verification_expires_at = NULL,
+          password_reset_token = NULL, password_reset_expires_at = NULL
+        WHERE id = ?`).run(`deleted-user-${user.id}@deleted.invalid`, user.id);
+      await tx.prepare('DELETE FROM mobile_api_tokens WHERE user_id = ?').run(user.id);
+      await tx.prepare('DELETE FROM mobile_auth_codes WHERE user_id = ?').run(user.id);
+      await tx.prepare('DELETE FROM ccd_class_catechists WHERE catechist_user_id = ?').run(user.id);
+      await tx.prepare('DELETE FROM communication_preferences WHERE user_id = ?').run(user.id);
+    });
+    // Fire-and-forget: the deletion is done whether or not the email goes out.
+    Promise.resolve().then(() => notifyAccountDeleted(former))
+      .catch((error) => console.error('[mobile-api] Account deletion notice failed:', error.code || error.name));
+    res.json({ ok: true });
   }));
 
   router.use((req, res) => res.status(404).json({ error: 'Not found.' }));

@@ -19,5 +19,6 @@ test('privacy policy page renders without signing in', async () => {
   assert.match(html, /Effective December 15, 2026/);
   assert.match(html, /mailto:faithformation@saintmatthewcatholicchurch\.org/);
   assert.match(html, /no advertising, no\s+analytics and no third-party tracking/);
-  assert.match(html, /delete your account/);
+  assert.match(html, /Deleting your account in the app/);
+  assert.match(html, /go to Account, then Delete Account/);
 });
