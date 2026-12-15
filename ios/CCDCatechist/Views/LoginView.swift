@@ -104,6 +104,16 @@ struct LoginView: View {
                 } footer: {
                     Text("Use this if you sign in to the parish website with Google.")
                 }
+
+                // The policy lives on the parish website, so it can be shown once an address is entered.
+                if let url = session.serverURL?.appendingPathComponent("privacy") {
+                    Section {
+                        Link("Privacy Policy", destination: url)
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .listRowBackground(Color.clear)
+                }
             }
             .navigationBarTitleDisplayMode(.inline)
         }

@@ -24,6 +24,9 @@ struct SettingsView: View {
                         Link(destination: url) {
                             Label("Open the website", systemImage: "safari")
                         }
+                        Link(destination: url.appendingPathComponent("privacy")) {
+                            Label("Privacy Policy", systemImage: "hand.raised")
+                        }
                     }
                 }
                 if session.isStaff {

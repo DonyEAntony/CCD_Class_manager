@@ -72,8 +72,17 @@ need to add them to the project.
   by email. Good for a pilot with a few catechists and families. Requires an Apple
   Developer Program membership.
 - **App Store**: now that parents use the app, a public listing (or an unlisted App
-  Store app) is the practical way to reach every family. Apple's review needs a privacy
-  policy URL and a demo account. An unlisted app is reachable only by direct link.
+  Store app) is the practical way to reach every family. An unlisted app is reachable
+  only by direct link. Apple's review needs:
+  - **A privacy policy URL**: `https://<your parish website>/privacy`. This public page
+    is `views/privacy.ejs`, linked from the app's sign-in and Account screens and from
+    the website's home and login pages. When you change the policy, also update the
+    effective date on the `/privacy` route in `app.js`.
+  - **App Privacy answers** in App Store Connect that match that policy. The app
+    collects contact info (name, email, phone), user content (messages, children's
+    registration details) and identifiers (user ID). All of it is linked to the user
+    and used only for app functionality. Nothing is used for tracking.
+  - **A demo account**, ideally one parent and one catechist with sample data.
 
 ## Server API
 

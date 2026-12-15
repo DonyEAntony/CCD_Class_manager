@@ -319,6 +319,7 @@ const translations = {
     already_have_account: 'Already have an account?',
     continue_free_providers: 'Or continue with free providers:',
     need_account: 'Need an account?',
+    privacy_policy: 'Privacy Policy',
     sign_up: 'Sign up',
     registration_form_title: 'Faith Formation Registration — Children',
     back: 'Back',
@@ -1616,6 +1617,7 @@ const translations = {
     already_have_account: '¿Ya tienes una cuenta?',
     continue_free_providers: 'O continúa con proveedores gratuitos:',
     need_account: '¿Necesitas una cuenta?',
+    privacy_policy: 'Política de privacidad',
     sign_up: 'Regístrate',
     registration_form_title: 'Inscripción para Formación en la Fe — Niños',
     back: 'Volver',
@@ -4342,6 +4344,10 @@ app.get('/', asyncHandler(async (req, res) => {
   res.render('index', { childrenRegistrationDeadlinePassed: calculateFees(1, null, null, schoolYear, null).afterStart });
 }));
 app.get('/steubenville-florida-youth-conference', (req, res) => res.render('steubenville-florida'));
+
+// Public privacy policy (no sign-in needed): linked from the iOS app and used as the
+// App Store privacy policy URL. Update the effective date whenever the policy changes.
+app.get('/privacy', (req, res) => res.render('privacy', { effectiveDate: 'December 15, 2026' }));
 
 app.get('/eucharistic-adoration', asyncHandler(async (req, res) => {
   const availableDates = await getAvailableAdorationDates();
