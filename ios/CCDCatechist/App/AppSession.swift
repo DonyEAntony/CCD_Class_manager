@@ -171,6 +171,17 @@ final class AppSession {
         clearCredentials()
     }
 
+    /// Permanently deletes the signed-in account on the server, then signs out locally.
+    /// Throws (and stays signed in) if the server refuses, e.g. for the only administrator.
+    func deleteAccount() async throws {
+        guard let client else {
+            throw APIError(message: "The server address is not valid.", status: nil)
+        }
+        struct Confirmation: Encodable { let confirm = "DELETE" }
+        let _: OKResponse = try await client.send("POST", "account/delete", body: Confirmation())
+        clearCredentials()
+    }
+
     /// Called by screens when the server rejects the token (expired or revoked).
     func handle(_ error: Error) -> String? {
         if let apiError = error as? APIError, apiError.isUnauthorized {

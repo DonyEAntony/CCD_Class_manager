@@ -12,7 +12,10 @@ const createFakeDb = () => {
       { id: 1, email: 'teacher@example.test', full_name: 'Teacher', role: 'catechist', is_active: 1, password_hash: bcrypt.hashSync('secret-pass', 4) },
       { id: 2, email: 'parent@example.test', full_name: 'Parent', role: 'user', is_active: 1, password_hash: bcrypt.hashSync('secret-pass', 4) },
       { id: 3, email: 'other@example.test', full_name: 'Other', role: 'catechist', is_active: 1, password_hash: bcrypt.hashSync('secret-pass', 4) },
+      { id: 6, email: 'admin@example.test', full_name: 'Admin', role: 'admin', is_active: 1, password_hash: bcrypt.hashSync('secret-pass', 4) },
     ],
+    removedAssignments: [],
+    removedPreferences: [],
     tokens: [],
     codes: [],
     attendance: [],
@@ -24,6 +27,17 @@ const createFakeDb = () => {
     ],
   };
   const handlers = [
+    [/SELECT COUNT\(\*\) AS count FROM users WHERE role = 'admin' AND id <> \?/, {
+      get: ([id]) => ({ count: state.users.filter((u) => u.role === 'admin' && u.id !== id && u.is_active && u.account_status !== 'deleted').length }),
+    }],
+    [/UPDATE users SET is_active = 0, account_status = 'deleted', email = \?/, { run: ([email, id]) => {
+      const user = state.users.find((u) => u.id === id);
+      Object.assign(user, { is_active: 0, account_status: 'deleted', email, full_name: null, phone: null, password_hash: null, provider: 'local', provider_id: null });
+    } }],
+    [/DELETE FROM mobile_api_tokens WHERE user_id = \?/, { run: ([userId]) => { state.tokens = state.tokens.filter((t) => t.userId !== userId); } }],
+    [/DELETE FROM mobile_auth_codes WHERE user_id = \?/, { run: ([userId]) => { state.codes = state.codes.filter((c) => c.user_id !== userId); } }],
+    [/DELETE FROM ccd_class_catechists WHERE catechist_user_id = \?/, { run: ([userId]) => { state.removedAssignments.push(userId); } }],
+    [/DELETE FROM communication_preferences WHERE user_id = \?/, { run: ([userId]) => { state.removedPreferences.push(userId); } }],
     [/FROM users WHERE email = \?/, { get: ([email]) => state.users.find((u) => u.email === email) }],
     [/FROM users WHERE id = \?/, { get: ([id]) => state.users.find((u) => u.id === id) }],
     [/INSERT INTO mobile_auth_codes/, { run: ([userId, codeHash, challenge]) => { state.codes.push({ id: state.codes.length + 1, user_id: userId, codeHash, code_challenge: challenge }); } }],
@@ -112,10 +126,12 @@ const startServer = async () => {
   // Stand-in for express-session: one shared browser session, like the app's sign-in sheet.
   const browserSession = { save: (cb) => cb() };
   app.use((req, _res, next) => { req.session = browserSession; next(); });
+  const deletionNotices = [];
   const mobileApi = createMobileApi({
     db: fake.db,
     bcrypt,
     googleConfigured: () => true,
+    notifyAccountDeleted: async (former) => { deletionNotices.push(former); },
     helpers: {
       getCcdClasses: async () => classes,
       getClassRoster: (c, regs) => regs.filter((r) => r.grade === c.grade_level),
@@ -160,7 +176,7 @@ const startServer = async () => {
   };
   const root = `http://127.0.0.1:${server.address().port}`;
   const redirectOf = async (path) => (await fetch(root + path, { redirect: 'manual' })).headers.get('location');
-  return { fake, messaging, sent, call, redirectOf, browserSession, root, close: () => server.close() };
+  return { fake, messaging, deletionNotices, sent, call, redirectOf, browserSession, root, close: () => server.close() };
 };
 
 test('parents and staff can sign in, staff endpoints stay staff-only, and tokens are stored hashed', async (t) => {
@@ -354,4 +370,47 @@ test('parents and teachers share class conversations under the website\'s permis
   assert.equal(thread.json.canReply, true);
   assert.deepEqual(thread.json.messages.map((m) => [m.body, m.mine, m.fromStaff]), [['Ana will be late', true, false], ['Thanks!', false, true]]);
   assert.deepEqual(s.messaging.comm.notified[1], [2], 'the family is notified of the reply');
+});
+
+test('deleting an account in the app anonymizes it, signs out every device and notifies the office', async (t) => {
+  const s = await startServer();
+  t.after(s.close);
+  const phone = await signIn(s, 'teacher@example.test');
+  const tablet = await signIn(s, 'teacher@example.test');
+  const parent = await signIn(s, 'parent@example.test');
+
+  assert.equal((await s.call('POST', '/account/delete', { token: phone, body: {} })).status, 400, 'needs explicit confirmation');
+  assert.equal((await s.call('POST', '/account/delete', { token: phone, body: { confirm: 'yes' } })).status, 400);
+  assert.equal((await s.call('POST', '/account/delete', { body: { confirm: 'DELETE' } })).status, 401);
+
+  const deleted = await s.call('POST', '/account/delete', { token: phone, body: { confirm: 'DELETE' } });
+  assert.equal(deleted.status, 200);
+  const user = s.fake.state.users.find((u) => u.id === 1);
+  assert.equal(user.account_status, 'deleted');
+  assert.equal(user.email, 'deleted-user-1@deleted.invalid');
+  assert.equal(user.full_name, null);
+  assert.equal(user.password_hash, null);
+  assert.deepEqual(s.fake.state.removedAssignments, [1], 'removed from the classes they taught');
+  assert.deepEqual(s.fake.state.removedPreferences, [1]);
+
+  assert.equal((await s.call('GET', '/me', { token: phone })).status, 401);
+  assert.equal((await s.call('GET', '/me', { token: tablet })).status, 401, 'every device is signed out');
+  assert.equal((await s.call('GET', '/me', { token: parent })).status, 200, 'other accounts are untouched');
+  assert.equal((await s.call('POST', '/auth/login', { body: { email: 'teacher@example.test', password: 'secret-pass' } })).status, 401);
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(s.deletionNotices, [{ id: 1, name: 'Teacher', email: 'teacher@example.test', role: 'catechist' }]);
+});
+
+test('the only administrator cannot delete their account', async (t) => {
+  const s = await startServer();
+  t.after(s.close);
+  const admin = await signIn(s, 'admin@example.test');
+  const refused = await s.call('POST', '/account/delete', { token: admin, body: { confirm: 'DELETE' } });
+  assert.equal(refused.status, 409);
+  assert.match(refused.json.error, /only administrator/);
+  assert.equal(s.fake.state.users.find((u) => u.id === 6).account_status, undefined);
+
+  s.fake.state.users.push({ id: 7, email: 'admin2@example.test', role: 'admin', is_active: 1 });
+  assert.equal((await s.call('POST', '/account/delete', { token: admin, body: { confirm: 'DELETE' } })).status, 200);
 });

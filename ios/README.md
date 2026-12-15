@@ -83,6 +83,9 @@ need to add them to the project.
     registration details) and identifiers (user ID). All of it is linked to the user
     and used only for app functionality. Nothing is used for tracking.
   - **A demo account**, ideally one parent and one catechist with sample data.
+  - **In-app account deletion** (guideline 5.1.1(v)) is built in: Account › Delete Account.
+    Tell reviewers where it is, and give them a throwaway account for trying it, because
+    deletion can't be undone.
 
 ## Server API
 
@@ -104,6 +107,7 @@ except the sign-in endpoints needs `Authorization: Bearer <token>`.
 | GET | `/conversations` | Conversations you can read, plus `contacts` you can start one with |
 | GET | `/conversations/:id` | Messages in one conversation (marks it read) and `canReply` |
 | POST | `/conversations/messages` | `{classId, parentId, body, submissionKey}` → `{conversationId}` |
+| POST | `/account/delete` | `{confirm: "DELETE"}`: deletes the signed-in account (see below) |
 
 `/me` and the sign-in responses include `user.isStaff`. The `/classes` endpoints are staff
 only (403 for others). `/family` and the conversation endpoints work for every account;
@@ -135,5 +139,16 @@ Security notes:
   can't reach any class data.
 - Accounts flagged to change their password must sign in on the website first.
 - GitHub-only accounts cannot sign in to the app.
+- **Deleting an account** (`POST /account/delete` with `{"confirm": "DELETE"}`) works for any
+  signed-in account:
+  - It anonymizes the `users` row. The name, phone, password and Google link are cleared,
+    the email becomes `deleted-user-<id>@deleted.invalid`, and the status is `deleted`.
+    The account can't be signed into, and the website's Google sign-in can't reactivate it.
+  - It revokes all of the account's app sign-ins, removes catechist class assignments and
+    email preferences, and emails `ACCOUNT_DELETION_NOTIFY_EMAIL` (falling back to
+    `ADMIN_EMAIL`).
+  - Registration, attendance, payment and message rows are kept. Other tables reference
+    the user id, and the privacy policy says the office may keep sacramental records.
+  - The last remaining administrator cannot delete their own account.
 
 Tests: `node --test tests/mobile-api.test.js`
