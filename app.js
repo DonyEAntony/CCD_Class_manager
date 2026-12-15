@@ -16,6 +16,7 @@ const { listTemplatesWithFields, renderTemplate, sanitizeEmailHtml } = require('
 const { requireAuth, requireRole } = require('./middleware');
 const { createCommunicationStore } = require('./communications-store');
 const { createCommunications } = require('./communications');
+const { createMobileApi, ensureSchema: ensureMobileApiSchema } = require('./mobile-api');
 const { getDashboardReview } = require('./dashboard-review');
 const { getDashboardClasses } = require('./dashboard-classes');
 const { getFamilyNextClasses } = require('./dashboard-family');
@@ -318,6 +319,7 @@ const translations = {
     already_have_account: 'Already have an account?',
     continue_free_providers: 'Or continue with free providers:',
     need_account: 'Need an account?',
+    privacy_policy: 'Privacy Policy',
     sign_up: 'Sign up',
     registration_form_title: 'Faith Formation Registration — Children',
     back: 'Back',
@@ -1615,6 +1617,7 @@ const translations = {
     already_have_account: '¿Ya tienes una cuenta?',
     continue_free_providers: 'O continúa con proveedores gratuitos:',
     need_account: '¿Necesitas una cuenta?',
+    privacy_policy: 'Política de privacidad',
     sign_up: 'Regístrate',
     registration_form_title: 'Inscripción para Formación en la Fe — Niños',
     back: 'Volver',
@@ -4342,6 +4345,10 @@ app.get('/', asyncHandler(async (req, res) => {
 }));
 app.get('/steubenville-florida-youth-conference', (req, res) => res.render('steubenville-florida'));
 
+// Public privacy policy (no sign-in needed): linked from the iOS app and used as the
+// App Store privacy policy URL. Update the effective date whenever the policy changes.
+app.get('/privacy', (req, res) => res.render('privacy', { effectiveDate: 'December 15, 2026' }));
+
 app.get('/eucharistic-adoration', asyncHandler(async (req, res) => {
   const availableDates = await getAvailableAdorationDates();
   res.render('eucharistic-adoration-signup', {
@@ -4923,12 +4930,45 @@ app.post('/reset-password', asyncHandler(async (req, res) => {
   return res.redirect('/login');
 }));
 
+// Built here (before the Google routes, which hand app sign-ins to it) but mounted at
+// /api/mobile/v1 near the end of this file. The helpers are only called per request, so
+// those defined further down are initialized by then.
+const mobileApi = createMobileApi({
+  db,
+  bcrypt,
+  googleConfigured: () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+  helpers: {
+    getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
+    getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
+    getUpcomingSessionDates, formatSessionDateValue, calculateAge,
+    isPendingAcceptance, sendClassMessageEmail,
+    isClassCatechist: (ccdClass, userId) => isClassCatechist(ccdClass, userId), // defined further down
+    findClassForStudentReg,
+    getGradeLabel: (reg) => CCD_GRADE_MEANINGS[resolveCcdGrade(reg)] || resolveCcdGrade(reg) || '',
+    registrationPayments,
+    // Defined further down this file; looked up per request.
+    getCommunicationStore: () => communicationStore,
+    getCommunicationGroups: () => getCommunicationGroups(),
+    getClassLabel: (ccdClass) => {
+      const base = CCD_GRADE_MEANINGS[ccdClass.grade_level] || ADULT_PROGRAM_LABELS[ccdClass.grade_level] || ccdClass.grade_level;
+      return ccdClass.sectionLabel ? `${base} ${ccdClass.sectionLabel}` : base;
+    },
+  },
+});
+
 app.get('/auth/google', (req, res, next) => {
   if (!process.env.GOOGLE_CLIENT_ID) return res.status(503).send('Google auth not configured.');
   return passport.authenticate('google', { scope: ['profile', 'email'] })(req, res, next);
 });
 app.get('/auth/google/callback', (req, res, next) => {
   passport.authenticate('google', (err, user, info) => {
+    // Started from the iOS app (see mobile-api.js): no web session is created; the app
+    // gets a one-time code (or the error) through its ccdcatechist:// link instead.
+    const pendingAppSignIn = mobileApi.takePendingGoogle(req);
+    if (pendingAppSignIn) {
+      const message = err ? 'Google sign-in failed. Please try again.' : info?.message;
+      return mobileApi.finishGoogle(res, pendingAppSignIn, err ? null : user || null, message).catch(next);
+    }
     if (err) return next(err);
     if (!user) {
       req.flash('error', info?.message || 'Google sign-in failed.');
@@ -10919,7 +10959,12 @@ const communications = createCommunications({ store: communicationStore, getGrou
   sendEmail: sendClassMessageEmail, mailConfigured: () => Boolean(process.env.SMTP_HOST && process.env.EMAIL_FROM) });
 app.use('/messages', communications.router);
 
+// JSON API used by the CCD Catechist iOS app (ios/). Token-authenticated, so it does not
+// depend on the cookie session the web pages use.
+app.use('/api/mobile/v1', mobileApi.router);
+
 db.init()
+  .then(() => ensureMobileApiSchema(db))
   .then(() => {
     app.listen(PORT, process.env.HOST || undefined, () => {
       console.log(`St Matthew CCD app running at http://localhost:${PORT}`);
