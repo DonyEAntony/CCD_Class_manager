@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import Observation
 import Security
+import SwiftUI // WebAuthenticationSession (Sign in with Google) is in the SwiftUI part of AuthenticationServices
 import UIKit
 
 /// Holds who is signed in and which parish server the app talks to.
