@@ -53,6 +53,7 @@
               </td>
               <td class="d-flex gap-2">
                 <a class="btn btn-sm btn-outline-primary" href="/registration/ocia-questionnaire/edit/<%= r.id %>"><%= t('edit') %></a>
+                <a class="btn btn-sm btn-outline-secondary" href="/registration/ocia-questionnaire/edit/<%= r.id %>?print=1" target="_blank"><%= t('ociaq_print') %></a>
                 <form method="post" action="/admin/ocia-questionnaires/<%= r.id %>/delete" onsubmit="return confirm('<%= t('confirm_delete_ocia_questionnaire') %>');">
                   <button class="btn btn-sm btn-outline-danger" type="submit"><%= t('remove') %></button>
                 </form>

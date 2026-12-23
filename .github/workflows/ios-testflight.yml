@@ -1,0 +1,241 @@
+# Builds a signed release of the iOS app (ios/) on a GitHub-hosted Mac and uploads it to
+# TestFlight, so a release needs no Mac. Run it by hand: Actions > "iOS TestFlight" > Run workflow.
+#
+# It needs these repository secrets (Settings > Secrets and variables > Actions); ios/README.md
+# explains how to make each one without a Mac:
+#   APPLE_TEAM_ID                      10-character Apple Developer team ID
+#   IOS_DISTRIBUTION_CERT_BASE64       Apple Distribution certificate + private key (.p12), base64
+#   IOS_DISTRIBUTION_CERT_PASSWORD     password of that .p12
+#   IOS_PROVISIONING_PROFILE_BASE64    App Store provisioning profile (.mobileprovision), base64
+#   APP_STORE_CONNECT_KEY_ID           App Store Connect API key ID
+#   APP_STORE_CONNECT_ISSUER_ID        App Store Connect API issuer ID
+#   APP_STORE_CONNECT_KEY_BASE64       the API key file (AuthKey_XXXX.p8), base64
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: 'Build number (leave empty to use this workflow''s run number). Must be higher than any build already uploaded for this version.'
+        required: false
+        default: ''
+
+# Never run two uploads at once, and never cancel one that has started.
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    name: Archive and upload to TestFlight
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PROJECT: ios/CCDCatechist.xcodeproj
+      SCHEME: CCDCatechist
+      BUNDLE_ID: org.stmatthew.ccdcatechist
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check secrets
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CERT: ${{ secrets.IOS_DISTRIBUTION_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+        run: |
+          missing=""
+          for name in APPLE_TEAM_ID CERT CERT_PASSWORD PROFILE KEY_ID ISSUER_ID KEY; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets (see ios/README.md, 'TestFlight from GitHub Actions'):$missing"
+            exit 1
+          fi
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install signing certificate and provisioning profile
+        env:
+          CERT: ${{ secrets.IOS_DISTRIBUTION_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/signing"
+          mkdir -p "$work"
+          echo "$CERT" | base64 --decode > "$work/cert.p12"
+          echo "$PROFILE" | base64 --decode > "$work/profile.mobileprovision"
+
+          # A throwaway keychain that exists only for this run.
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$work/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          existing=()
+          while IFS= read -r k; do
+            k="${k#"${k%%[![:space:]]*}"}"; k="${k//\"/}"
+            [ -n "$k" ] && existing+=("$k")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+
+          if ! security find-identity -v -p codesigning "$keychain" | grep -q "Apple Distribution"; then
+            echo "::error::The .p12 in IOS_DISTRIBUTION_CERT_BASE64 has no Apple Distribution identity (certificate with its private key)."
+            security find-identity -v -p codesigning "$keychain"
+            exit 1
+          fi
+
+          # Read the profile, check it fits this app, and install it where Xcode looks.
+          security cms -D -i "$work/profile.mobileprovision" > "$work/profile.plist"
+          uuid=$(plutil -extract UUID raw "$work/profile.plist")
+          name=$(plutil -extract Name raw "$work/profile.plist")
+          app_id=$(plutil -extract Entitlements.application-identifier raw "$work/profile.plist")
+          expires=$(plutil -extract ExpirationDate raw "$work/profile.plist")
+          if [ "$app_id" != "$APPLE_TEAM_ID.$BUNDLE_ID" ]; then
+            echo "::error::The provisioning profile is for '$app_id', not '$APPLE_TEAM_ID.$BUNDLE_ID'. Make an App Store profile for $BUNDLE_ID."
+            exit 1
+          fi
+          if plutil -extract ProvisionedDevices raw "$work/profile.plist" > /dev/null 2>&1; then
+            echo "::error::The provisioning profile lists devices, so it is a Development or Ad Hoc profile. TestFlight needs an App Store (App Store Connect) profile."
+            exit 1
+          fi
+          echo "Provisioning profile: $name ($uuid), expires $expires"
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$work/profile.mobileprovision" "$dir/$uuid.mobileprovision"
+          done
+          echo "PROFILE_UUID=$uuid" >> "$GITHUB_ENV"
+          rm -f "$work/cert.p12"
+
+      - name: Install App Store Connect API key
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          key_path="$RUNNER_TEMP/AuthKey_$KEY_ID.p8"
+          echo "$KEY" | base64 --decode > "$key_path"
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      - name: Choose build number
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          build="${INPUT_BUILD_NUMBER:-$RUN_NUMBER}"
+          if ! [[ "$build" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Build number '$build' must be digits, like 12 or 12.1"
+            exit 1
+          fi
+          echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          echo "Build number: $build"
+
+      - name: Archive
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/CCDCatechist.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN_PATH" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            2>&1 | tee archive.log
+
+      - name: Upload to TestFlight
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>$BUNDLE_ID</key><string>$PROFILE_UUID</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/CCDCatechist.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID" \
+            2>&1 | tee -a archive.log
+          version=$(plutil -extract ApplicationProperties.CFBundleShortVersionString raw "$RUNNER_TEMP/CCDCatechist.xcarchive/Info.plist")
+          {
+            echo "### Uploaded to TestFlight"
+            echo "Version $version, build $BUILD_NUMBER. App Store Connect processes it for a few minutes to an hour before it shows in TestFlight."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Turns compiler and signing errors from the log into annotations, so they can be read
+      # without opening the raw log.
+      - name: Report errors
+        if: failure()
+        run: |
+          [ -f archive.log ] || exit 0
+          root="$GITHUB_WORKSPACE/"
+          grep -E '^/.+:[0-9]+:[0-9]+: error: ' archive.log | sort -u | while IFS= read -r line; do
+            path="${line%%:*}"; rest="${line#*:}"
+            lineno="${rest%%:*}"; rest="${rest#*:}"
+            col="${rest%%:*}"; rest="${rest#*: }"
+            message="${rest#error: }"
+            echo "::error file=${path#"$root"},line=${lineno},col=${col}::${message}"
+          done
+          grep -E '^(error|xcodebuild: error|.*: error:)|No signing certificate|No profile|Provisioning profile|doesn.t match|ITMS-[0-9]+' archive.log \
+            | grep -vE '^/.+:[0-9]+:[0-9]+: ' | sort -u | head -20 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+          {
+            echo "### TestFlight build failed"
+            grep -E 'error|ITMS-' archive.log | sort -u | head -40 | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-testflight-log
+          path: archive.log
+          retention-days: 7
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          [ -n "${KEYCHAIN_PATH:-}" ] && security delete-keychain "$KEYCHAIN_PATH" || true
+          rm -rf "$RUNNER_TEMP/signing" "$RUNNER_TEMP"/AuthKey_*.p8
+          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID:-none}.mobileprovision" \
+                "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID:-none}.mobileprovision"

@@ -1,0 +1,73 @@
+# Compiles the iOS app (ios/) on a GitHub-hosted Mac, so the Swift code is checked on every
+# change without anyone needing a Mac. Builds for the iOS Simulator with code signing turned
+# off: no Apple account, certificates or secrets are needed. This checks that the app
+# compiles; it does not produce an installable or App Store build.
+name: iOS build
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+# macOS minutes are billed at 10x on private repositories: cancel a build that a newer push
+# to the same branch has already superseded.
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build for iOS Simulator
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ios/CCDCatechist.xcodeproj \
+            -target CCDCatechist \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build.log
+
+      # Turns compiler errors and warnings from the log into annotations on the commit and
+      # pull request (file and line), so they can be read without opening the raw log.
+      - name: Report compiler errors and warnings
+        if: always()
+        run: |
+          [ -f build.log ] || exit 0
+          root="$GITHUB_WORKSPACE/"
+          grep -E '^/.+:[0-9]+:[0-9]+: (error|warning): ' build.log | sort -u | while IFS= read -r line; do
+            path="${line%%:*}"; rest="${line#*:}"
+            lineno="${rest%%:*}"; rest="${rest#*:}"
+            col="${rest%%:*}"; rest="${rest#*: }"
+            level="${rest%%:*}"; message="${rest#*: }"
+            echo "::${level} file=${path#"$root"},line=${lineno},col=${col}::${message}"
+          done
+          errors=$(grep -cE '^/.+:[0-9]+:[0-9]+: error: ' build.log || true)
+          echo "### iOS build: ${errors} compiler error(s)" >> "$GITHUB_STEP_SUMMARY"
+          grep -E ': error: ' build.log | sort -u | head -50 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-build-log
+          path: build.log
+          retention-days: 7

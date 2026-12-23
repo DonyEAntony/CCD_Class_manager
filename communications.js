@@ -51,6 +51,24 @@ function csrf(req, res, next) {
   next();
 }
 
+// Saves a message in a family's class conversation (creating the conversation on first
+// use) and queues email notifications. Shared by the website's /messages routes and the
+// mobile app's API so both notify the same people. Callers check canWrite first.
+async function postFamilyMessage({ store, user: sender, conversation, group, body, submissionKey }) {
+  const family = group.families.find((item) => item.id === conversation.parent_id);
+  // The sender is excluded before checking whether anyone is left to notify — a class's
+  // sole teacher who is also its family (e.g. a catechist with a child in their own
+  // class) would otherwise count as one non-empty recipient here, skip the admin
+  // fallback below, and then get silently dropped as "sender === recipient" once
+  // saveMessage builds the outbox, notifying no one at all.
+  const recipients = (sender.id === family.id ? group.teachers : [family]).filter((user) => user.id !== sender.id);
+  const admins = recipients.length ? [] : (await store.users()).filter((user) => user.role === 'admin' && user.id !== sender.id);
+  const id = await store.saveMessage({ classId: group.id, parentId: family.id, senderId: sender.id,
+    body: body.trim(), submissionKey,
+    recipientIds: [...recipients, ...admins].map((user) => user.id) });
+  return id;
+}
+
 function createCommunications({ store, getGroups, sendEmail, mailConfigured, timeZone = TIME_ZONE, baseUrl = process.env.APP_BASE_URL || '' }) {
   // Validate at startup: an invalid IANA timezone must not silently change send times.
   localClock(new Date(), timeZone);
@@ -93,17 +111,8 @@ function createCommunications({ store, getGroups, sendEmail, mailConfigured, tim
       || !/^[a-f0-9-]{36}$/.test(req.body.submission_key)) {
       return res.status(400).send('Enter a message of 1–5,000 characters using the message form.');
     }
-    const family = group.families.find((item) => item.id === conversation.parent_id);
-    // The sender is excluded before checking whether anyone is left to notify — a class's
-    // sole teacher who is also its family (e.g. a catechist with a child in their own
-    // class) would otherwise count as one non-empty recipient here, skip the admin
-    // fallback below, and then get silently dropped as "sender === recipient" once
-    // saveMessage builds the outbox, notifying no one at all.
-    const recipients = (req.user.id === family.id ? group.teachers : [family]).filter((user) => user.id !== req.user.id);
-    const admins = recipients.length ? [] : (await store.users()).filter((user) => user.role === 'admin' && user.id !== req.user.id);
-    const id = await store.saveMessage({ classId: group.id, parentId: family.id, senderId: req.user.id,
-      body: req.body.message.trim(), submissionKey: req.body.submission_key,
-      recipientIds: [...recipients, ...admins].map((user) => user.id) });
+    const id = await postFamilyMessage({ store, user: req.user, conversation, group,
+      body: req.body.message, submissionKey: req.body.submission_key });
     req.flash('success', res.locals.comm('Message saved. Replies appear in this conversation.', 'Mensaje guardado. Las respuestas aparecen en esta conversación.'));
     return res.redirect(`/messages/${id}`);
   }
@@ -234,4 +243,4 @@ function createCommunications({ store, getGroups, sendEmail, mailConfigured, tim
   return { router, tick, start };
 }
 
-module.exports = { createCommunications, canRead, canWrite, canManage, localClock, reminderDue, validSettings, validateMessage, positiveId };
+module.exports = { createCommunications, postFamilyMessage, canRead, canWrite, canManage, localClock, reminderDue, validSettings, validateMessage, positiveId };

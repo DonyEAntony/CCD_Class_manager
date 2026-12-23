@@ -16,6 +16,7 @@ const { listTemplatesWithFields, renderTemplate, sanitizeEmailHtml } = require('
 const { requireAuth, requireRole } = require('./middleware');
 const { createCommunicationStore } = require('./communications-store');
 const { createCommunications } = require('./communications');
+const { createMobileApi, ensureSchema: ensureMobileApiSchema } = require('./mobile-api');
 const { getDashboardReview } = require('./dashboard-review');
 const { getDashboardClasses } = require('./dashboard-classes');
 const { getFamilyNextClasses } = require('./dashboard-family');
@@ -318,6 +319,7 @@ const translations = {
     already_have_account: 'Already have an account?',
     continue_free_providers: 'Or continue with free providers:',
     need_account: 'Need an account?',
+    privacy_policy: 'Privacy Policy',
     sign_up: 'Sign up',
     registration_form_title: 'Faith Formation Registration — Children',
     back: 'Back',
@@ -1379,6 +1381,7 @@ const translations = {
     ociaq_submit: 'Save Questionnaire',
     ociaq_update: 'Update Questionnaire',
     ociaq_save_incomplete: 'Save Incomplete',
+    ociaq_print: 'Print',
     ociaq_saved_incomplete: 'Initiation Questionnaire saved as incomplete.',
     ociaq_saved_complete: 'Initiation Questionnaire saved.',
     confirm_delete_ocia_questionnaire: 'Delete this Initiation Questionnaire? This cannot be undone.',
@@ -1615,6 +1618,7 @@ const translations = {
     already_have_account: '¿Ya tienes una cuenta?',
     continue_free_providers: 'O continúa con proveedores gratuitos:',
     need_account: '¿Necesitas una cuenta?',
+    privacy_policy: 'Política de privacidad',
     sign_up: 'Regístrate',
     registration_form_title: 'Inscripción para Formación en la Fe — Niños',
     back: 'Volver',
@@ -2676,6 +2680,7 @@ const translations = {
     ociaq_submit: 'Guardar Cuestionario',
     ociaq_update: 'Actualizar Cuestionario',
     ociaq_save_incomplete: 'Guardar Incompleto',
+    ociaq_print: 'Imprimir',
     ociaq_saved_incomplete: 'El Cuestionario de Iniciación se guardó como incompleto.',
     ociaq_saved_complete: 'El Cuestionario de Iniciación se guardó.',
     confirm_delete_ocia_questionnaire: '¿Eliminar este Cuestionario de Iniciación? Esto no se puede deshacer.',
@@ -4342,6 +4347,10 @@ app.get('/', asyncHandler(async (req, res) => {
 }));
 app.get('/steubenville-florida-youth-conference', (req, res) => res.render('steubenville-florida'));
 
+// Public privacy policy (no sign-in needed): linked from the iOS app and used as the
+// App Store privacy policy URL. Update the effective date whenever the policy changes.
+app.get('/privacy', (req, res) => res.render('privacy', { effectiveDate: 'December 15, 2026' }));
+
 app.get('/eucharistic-adoration', asyncHandler(async (req, res) => {
   const availableDates = await getAvailableAdorationDates();
   res.render('eucharistic-adoration-signup', {
@@ -4923,12 +4932,66 @@ app.post('/reset-password', asyncHandler(async (req, res) => {
   return res.redirect('/login');
 }));
 
+// Built here (before the Google routes, which hand app sign-ins to it) but mounted at
+// /api/mobile/v1 near the end of this file. The helpers are only called per request, so
+// those defined further down are initialized by then.
+const mobileApi = createMobileApi({
+  db,
+  bcrypt,
+  // Tells the office that someone deleted their account in the app, so staff can review
+  // the registration records that were kept (see the privacy policy). Recipients:
+  // ACCOUNT_DELETION_NOTIFY_EMAIL, falling back to ADMIN_EMAIL.
+  notifyAccountDeleted: async (former) => {
+    const recipients = [...new Set(`${process.env.ACCOUNT_DELETION_NOTIFY_EMAIL || process.env.ADMIN_EMAIL || ''}`
+      .split(/[,;]/).map((address) => address.trim()).filter((address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)))];
+    if (!recipients.length) {
+      console.warn('[mail] Account deletion notice skipped: set ACCOUNT_DELETION_NOTIFY_EMAIL (or ADMIN_EMAIL)');
+      return;
+    }
+    await sendClassMessageEmail({
+      to: recipients.join(', '),
+      subject: 'Account deleted in the Faith Formation app',
+      senderName: 'Saint Matthew Faith Formation',
+      message: `${former.name || 'A user'} (${former.email}, role: ${former.role}, user #${former.id}) deleted their account in the Faith Formation app on ${new Date().toISOString().slice(0, 10)}.\n\n`
+        + 'Their sign-in and contact details have been removed and they can no longer sign in. '
+        + 'Registrations, attendance, payment and message records linked to the account were kept.\n\n'
+        + 'Please review those records and remove anything the parish does not need to keep, '
+        + 'and reply to the person within 30 days if they asked about their data (see the privacy policy).',
+    });
+  },
+  googleConfigured: () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+  helpers: {
+    getCcdClasses, getClassRoster, getCombinedPartnerClass, getEnrolledRegistrationIds,
+    getActiveAdultRegistrations, getActiveFamilyFaithRegistrations, getClassSessionDates,
+    getUpcomingSessionDates, formatSessionDateValue, calculateAge,
+    isPendingAcceptance, sendClassMessageEmail,
+    isClassCatechist: (ccdClass, userId) => isClassCatechist(ccdClass, userId), // defined further down
+    findClassForStudentReg,
+    getGradeLabel: (reg) => CCD_GRADE_MEANINGS[resolveCcdGrade(reg)] || resolveCcdGrade(reg) || '',
+    registrationPayments,
+    // Defined further down this file; looked up per request.
+    getCommunicationStore: () => communicationStore,
+    getCommunicationGroups: () => getCommunicationGroups(),
+    getClassLabel: (ccdClass) => {
+      const base = CCD_GRADE_MEANINGS[ccdClass.grade_level] || ADULT_PROGRAM_LABELS[ccdClass.grade_level] || ccdClass.grade_level;
+      return ccdClass.sectionLabel ? `${base} ${ccdClass.sectionLabel}` : base;
+    },
+  },
+});
+
 app.get('/auth/google', (req, res, next) => {
   if (!process.env.GOOGLE_CLIENT_ID) return res.status(503).send('Google auth not configured.');
   return passport.authenticate('google', { scope: ['profile', 'email'] })(req, res, next);
 });
 app.get('/auth/google/callback', (req, res, next) => {
   passport.authenticate('google', (err, user, info) => {
+    // Started from the iOS app (see mobile-api.js): no web session is created; the app
+    // gets a one-time code (or the error) through its ccdcatechist:// link instead.
+    const pendingAppSignIn = mobileApi.takePendingGoogle(req);
+    if (pendingAppSignIn) {
+      const message = err ? 'Google sign-in failed. Please try again.' : info?.message;
+      return mobileApi.finishGoogle(res, pendingAppSignIn, err ? null : user || null, message).catch(next);
+    }
     if (err) return next(err);
     if (!user) {
       req.flash('error', info?.message || 'Google sign-in failed.');
@@ -10919,7 +10982,12 @@ const communications = createCommunications({ store: communicationStore, getGrou
   sendEmail: sendClassMessageEmail, mailConfigured: () => Boolean(process.env.SMTP_HOST && process.env.EMAIL_FROM) });
 app.use('/messages', communications.router);
 
+// JSON API used by the CCD Catechist iOS app (ios/). Token-authenticated, so it does not
+// depend on the cookie session the web pages use.
+app.use('/api/mobile/v1', mobileApi.router);
+
 db.init()
+  .then(() => ensureMobileApiSchema(db))
   .then(() => {
     app.listen(PORT, process.env.HOST || undefined, () => {
       console.log(`St Matthew CCD app running at http://localhost:${PORT}`);

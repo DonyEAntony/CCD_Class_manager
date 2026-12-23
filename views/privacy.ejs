@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy &mdash; <%= t('app_title') %> Faith Formation</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .privacy-policy { max-width: 46rem; }
+    .privacy-policy h2 { font-size: 1.25rem; margin-top: 2rem; }
+    .privacy-policy h3 { font-size: 1.05rem; margin-top: 1.25rem; }
+    .privacy-policy li { margin-bottom: .35rem; }
+  </style>
+</head>
+<body>
+<%- include('_topbar') %>
+
+<main class="container py-4 app-shell mx-auto">
+  <article class="privacy-policy mx-auto">
+    <h1 class="display-heading">Privacy Policy</h1>
+    <p class="text-muted">Saint Matthew Catholic Church &middot; Faith Formation website and the Faith Formation app for iPhone and iPad<br>
+      Effective <%= effectiveDate %></p>
+
+    <p>Saint Matthew Catholic Church (&ldquo;the parish,&rdquo; &ldquo;we&rdquo;) runs the Faith Formation website and
+      the Faith Formation app so that families can register for religious education and stay connected with their
+      children's classes, and so that catechists and parish staff can run those classes. This policy explains what
+      information we collect, how we use it, who can see it, and the choices you have.</p>
+
+    <h2>Information we collect</h2>
+
+    <h3>Your account</h3>
+    <ul>
+      <li>Your name, email address, phone number and role (parent/family, catechist or staff).</li>
+      <li>Your password, stored only in a securely hashed form that cannot be reversed. If you sign in with Google, we receive your name,
+        email address and Google account identifier from Google. We do not receive your Google password.</li>
+    </ul>
+
+    <h3>Registration and family information</h3>
+    <p>When you register a child or yourself for a program, we collect the information on the registration form.
+      This includes:</p>
+    <ul>
+      <li>names and dates of birth</li>
+      <li>grade and class preferences</li>
+      <li>parent or guardian contact details</li>
+      <li>sacramental records, such as baptism and First Communion dates, parishes and certificates you upload</li>
+      <li>any health, learning or other needs you choose to share with the catechists</li>
+    </ul>
+
+    <h3>Class participation</h3>
+    <p>Catechists record attendance for each class day and may assign seating tables. We use this to keep the
+      class running and to follow up with families when a child is absent.</p>
+
+    <h3>Fees and payments</h3>
+    <p>We keep records of registration fees and of payments received by the Faith Formation office, such as the
+      amount, date and method (for example, check or cash). The app does not take payments, and we do not collect
+      credit or debit card numbers through the app.</p>
+
+    <h3>Messages</h3>
+    <p>When you send a message to a class team or to a family, we store its content, the sender and the time.
+      Emails that catechists send to families are delivered through our email provider.</p>
+
+    <h3>Technical information</h3>
+    <ul>
+      <li>When you sign in to the app, we store a secure sign-in token and the device name your iPhone or iPad
+        reports. On our server the token is stored only as a one-way hash.</li>
+      <li>To protect against password-guessing, the server briefly keeps track of failed sign-in attempts by email
+        address and IP address. It does not keep this after it restarts.</li>
+      <li>Our hosting provider may keep standard web server logs, such as IP address, time and page requested,
+        for security and troubleshooting.</li>
+    </ul>
+
+    <h2>Information the app keeps on your device</h2>
+    <p>The app stores your sign-in token in the iOS Keychain. It also stores the parish website address and your
+      name, email address and role, so it opens to the right screen. Signing out removes the token and your
+      details from the device.</p>
+    <p>The app does not use your location, contacts, photos, camera or microphone. It contains no advertising, no
+      analytics and no third-party tracking, and it does not track you across other apps or websites.</p>
+
+    <h2>How we use information</h2>
+    <ul>
+      <li>To register participants, place them in classes and keep sacramental preparation records.</li>
+      <li>To show families their children's classes, schedules, attendance and fee balance.</li>
+      <li>To let catechists take attendance, see their class rosters and contact families.</li>
+      <li>To deliver messages, class reminders and other notices by email.</li>
+      <li>To keep accounts secure and to troubleshoot problems.</li>
+    </ul>
+    <p>We do not sell personal information. We do not use it for advertising.</p>
+
+    <h2>Who can see your information</h2>
+    <ul>
+      <li><strong>Parents and families</strong> see only their own registrations, their own children's classes,
+        schedules, attendance and fees, and their own conversations with class teams. They see catechists' names,
+        not their contact details.</li>
+      <li><strong>Catechists</strong> see only the classes they are assigned to. For those classes they see the
+        roster, family contact details, notes families provided for the catechist, attendance, and messages with
+        those families.</li>
+      <li><strong>Faith Formation staff and parish administrators</strong> can see registration, class, payment
+        and message records as needed to run the program.</li>
+    </ul>
+
+    <h2>Service providers</h2>
+    <p>We use a small number of providers to operate the website and app. They may process information only on our
+      behalf:</p>
+    <ul>
+      <li>our web hosting and database provider, which stores the website's data</li>
+      <li>our email delivery provider, which sends messages and notifications</li>
+      <li>Google, if you choose Sign in with Google</li>
+      <li>Google Cloud Document AI, which the parish office may use to read scanned paper registration forms</li>
+    </ul>
+    <p>We may also disclose information where the law requires it, or where it is needed to protect the safety of
+      children or others.</p>
+
+    <h2>Children's privacy</h2>
+    <p>The app and the website are for parents, guardians, adult participants, catechists and parish staff. They
+      are not directed to children, and children should not create accounts. A parent or guardian provides
+      information about a child as part of that child's registration and can review it at any time.</p>
+
+    <h2>Security</h2>
+    <p>Information travels between the app and the parish website over encrypted connections (HTTPS). Passwords
+      and sign-in tokens are stored only as one-way hashes. App sign-ins expire after 90 days. Access to
+      records is limited by role, as described above. No system is perfectly secure, so please keep your password
+      private and your device locked.</p>
+
+    <h2>How long we keep information</h2>
+    <p>We keep registration, attendance and sacramental preparation records for as long as they are needed for
+      the program and for the Church's sacramental record-keeping. Messages and payment records are kept as part
+      of a family's file. App sign-ins expire after 90 days or when you sign out. Single-use codes used during
+      Google sign-in expire after two minutes.</p>
+
+    <h2>Your choices and rights</h2>
+    <ul>
+      <li>You can review your registrations on the website dashboard and change your password from your account
+        page.</li>
+      <li>You can turn class reminder and message notification emails on or off on the website's Messages page.</li>
+      <li>You can sign out of the app at any time from the Account screen. This revokes that device's sign-in.</li>
+      <li><strong>Deleting your account in the app:</strong> go to Account, then Delete Account. This deletes your
+        account immediately:
+        <ul>
+          <li>your name, email address, phone number, password and Google sign-in link are removed</li>
+          <li>you are signed out on every device, and you can no longer sign in</li>
+          <li>the Faith Formation office is notified</li>
+        </ul>
+        Registration, attendance, payment and message records connected to the account are no longer linked to a
+        sign-in. The office may keep them as described below.</li>
+      <li>To correct information, or to ask us to delete the registration and other records connected to your
+        account, email us at the address below. We will respond within 30 days. Some records, such as sacramental
+        records, may need to be kept as required by Church record-keeping norms or by law. If so, we will tell
+        you.</li>
+    </ul>
+
+    <h2>Changes to this policy</h2>
+    <p>If we change this policy, we will post the new version on this page with a new effective date. If the
+      changes are significant, we will also notify families by email.</p>
+
+    <h2>Contact us</h2>
+    <p>Saint Matthew Catholic Church &middot; Faith Formation Office<br>
+      Email: <a href="mailto:faithformation@saintmatthewcatholicchurch.org">faithformation@saintmatthewcatholicchurch.org</a></p>
+  </article>
+</main>
+</body>
+</html>

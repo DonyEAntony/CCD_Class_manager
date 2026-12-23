@@ -20,6 +20,22 @@ Web app for **Saint Matthew Catholic Church Faith Formation**.
   - $50 late fee after Aug 15, 2025
   - Registration blocked after Sept 8, 2025
 
+## iOS app for families and catechists
+
+`ios/` contains **Faith Formation**, a SwiftUI iPhone/iPad app. Which screens it shows
+depends on the signed-in account's role:
+
+- **Parents** see their children's classes, upcoming class days, attendance and
+  registration balance, and message their children's class teams.
+- **Catechists and staff** take attendance, view rosters and family contacts, check
+  class schedules, email families and reply to family messages.
+
+Everyone signs in with a password or with Google. The app uses the token-authenticated
+JSON API in `mobile-api.js` (`/api/mobile/v1`). GitHub Actions compiles the app on every
+change (`ios-build.yml`) and, when run by hand, signs it and uploads it to TestFlight
+(`ios-testflight.yml`), so no Mac is needed. See [ios/README.md](ios/README.md) for build,
+TestFlight setup and API details.
+
 ## Payment history
 
 Manual check, cash, and credit-card records append payment entries; they do not
