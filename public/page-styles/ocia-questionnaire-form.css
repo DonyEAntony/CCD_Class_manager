@@ -35,3 +35,87 @@
 .ociaq-form fieldset + fieldset {
   margin-top: 0.5rem;
 }
+
+@media print {
+  body {
+    background: #fff !important;
+    font-size: 11px;
+  }
+  .site-topbar,
+  .notification-banner-stack,
+  .admin-nav {
+    display: none !important;
+  }
+  .ociaq-shell {
+    padding: 0 !important;
+  }
+  .ociaq-hero {
+    background: none !important;
+    color: #000 !important;
+    padding: 0 !important;
+    margin-bottom: 0.4rem !important;
+  }
+  .ociaq-hero h1 {
+    font-size: 1.1rem;
+    margin-bottom: 0.1rem;
+  }
+  .ociaq-hero .eyebrow {
+    font-size: 0.6rem;
+    color: #000 !important;
+  }
+  .ociaq-hero p {
+    display: none;
+  }
+  .page-card {
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .page-card .card-body {
+    padding: 0 !important;
+  }
+  .ociaq-form.row {
+    --bs-gutter-y: 0.3rem;
+  }
+  .ociaq-form .row.g-3 {
+    --bs-gutter-x: 0.6rem;
+    --bs-gutter-y: 0.15rem;
+  }
+  .ociaq-form fieldset {
+    border: 1px solid #000;
+    padding: 0.25rem 0.5rem;
+    margin-bottom: 0 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .ociaq-form fieldset + fieldset {
+    margin-top: 0 !important;
+  }
+  .ociaq-form legend {
+    font-size: 0.8rem;
+    font-weight: 700;
+    margin-bottom: 0.1rem;
+  }
+  .ociaq-form .form-label {
+    margin-bottom: 0;
+    font-size: 0.65rem;
+    line-height: 1.2;
+  }
+  .ociaq-form .form-control,
+  .ociaq-form .form-select {
+    border: none;
+    border-bottom: 1px solid #000;
+    border-radius: 0;
+    padding: 0 0 0.05rem;
+    font-size: 0.75rem;
+    line-height: 1.2;
+    min-height: 0;
+    background: transparent !important;
+  }
+  .ociaq-form .form-text {
+    font-size: 0.55rem;
+    margin-top: 0;
+  }
+  .ociaq-form .row.mt-2 {
+    margin-top: 0.2rem !important;
+  }
+}
